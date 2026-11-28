@@ -555,6 +555,49 @@ body.reduce-motion .search-status { animation: none; }
   cursor: pointer; transition: all 0.1s; }
 .assist-edit-chip:hover { background: var(--accent3); color: var(--accent); border-color: var(--accent3); }
 .assist-edit-chip.all { color: var(--accent); border-color: var(--accent3); }
+.assist-msg-actions { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 2px; opacity: 0.65; transition: opacity 0.12s; }
+.assist-msg:hover .assist-msg-actions, .assist-msg-actions:focus-within { opacity: 1; }
+.assist-msg-action { font-family: var(--font); font-size: 9px; font-weight: 700; letter-spacing: 0.06em;
+  padding: 2px 6px; background: transparent; color: var(--text3); border: 1px solid transparent; cursor: pointer; }
+.assist-msg-action:hover { color: var(--accent); border-color: var(--accent3); background: var(--accent3); }
+.assist-msg-action:disabled { opacity: 0.35; cursor: default; }
+.assist-msg-action.danger:hover { color: var(--danger); border-color: var(--danger); background: transparent; }
+.assist-msg-tag { margin-left: 6px; font-size: 8px; color: var(--warning); letter-spacing: 0.1em; }
+.assist-msg.stopped .assist-msg-text { opacity: 0.8; border-style: dashed; }
+.assist-msg.error .assist-msg-text { color: var(--danger); border-color: var(--danger); }
+.assist-msg-editor { display: flex; flex-direction: column; gap: 6px; width: 100%; }
+.assist-msg-editor .form-textarea { min-height: 60px; font-size: 12px; }
+.assist-msg-editor-actions { display: flex; gap: 5px; flex-wrap: wrap; }
+.assist-stop { border-color: var(--danger); color: var(--danger); }
+.assist-stop:hover { background: var(--danger); color: var(--bg); }
+.assist-chat-hint { margin-top: 5px; font-size: 9px; color: var(--text3); letter-spacing: 0.03em; }
+.assist-ref-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 5px; }
+.assist-ref-chosen { display: flex; flex-wrap: wrap; gap: 5px; margin-bottom: 6px; }
+.assist-ref-pill { display: inline-flex; align-items: center; gap: 5px; padding: 2px 4px 2px 3px; font-size: 10px;
+  background: var(--accent3); color: var(--accent); border: 1px solid var(--accent3); }
+.assist-ref-pill button { background: none; border: none; color: inherit; cursor: pointer; font-size: 12px; line-height: 1; padding: 0 2px; }
+.assist-ref-clear { background: none; border: none; color: var(--text3); font-family: var(--font); font-size: 9px;
+  letter-spacing: 0.06em; cursor: pointer; text-decoration: underline; }
+.assist-ref-clear:hover { color: var(--accent); }
+.assist-ref-panel { border: 1px solid var(--border2); background: var(--surface3); }
+.assist-ref-panel .form-input { border: none; border-bottom: 1px solid var(--border2); font-size: 11px; padding: 7px 9px; background: var(--bg); }
+.assist-ref-list { max-height: 190px; overflow-y: auto; }
+.assist-ref-row { display: flex; align-items: center; gap: 7px; width: 100%; padding: 5px 8px; text-align: left;
+  background: transparent; border: none; border-bottom: 1px solid var(--border); cursor: pointer; font-family: var(--font); color: var(--text2); }
+.assist-ref-row:hover { background: var(--surface2); }
+.assist-ref-row.on { background: var(--accent3); color: var(--accent); }
+.assist-ref-avatar { flex-shrink: 0; object-fit: cover; border: 1px solid var(--border2); display: inline-flex;
+  align-items: center; justify-content: center; font-weight: 700; line-height: 1; }
+img.assist-ref-avatar { display: inline-block; }
+.assist-ref-name { font-size: 11px; font-weight: 700; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 40%; }
+.assist-ref-sub { flex: 1; min-width: 0; font-size: 9px; color: var(--text3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.assist-ref-row.on .assist-ref-sub { color: var(--accent); opacity: 0.75; }
+.assist-ref-tick { font-size: 11px; font-weight: 700; flex-shrink: 0; }
+.assist-ref-none { padding: 12px; text-align: center; font-size: 10px; color: var(--text3); }
+.assist-ref-foot { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 5px 8px; font-size: 9px; color: var(--text3); }
+.assist-ref-drop { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 3px;
+  padding: 8px; text-align: center; cursor: pointer; background: var(--surface3); border: 1px dashed var(--border2); }
+.assist-ref-drop.over { border-color: var(--accent); background: var(--accent3); color: var(--accent); }
 .assist-review { margin: 8px 16px 0; border: 1px solid var(--accent3); background: var(--surface); padding: 10px 12px; }
 .assist-review-head { display: flex; align-items: center; gap: 8px; margin-bottom: 6px; }
 .assist-review-label { font-size: 9px; font-weight: 700; letter-spacing: 0.12em; color: var(--accent); }
