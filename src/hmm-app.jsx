@@ -81,9 +81,13 @@ function App() {
     // default; the legacy look is this class removed. reduce-motion still
     // neutralises the moving parts independently. Skipped for win98, whose
     // beveled square chrome is the whole point.
+    // Modern is the default interface; LEGACY (and Win98, whose bevels are the
+    // whole point) keeps the original square layout. `polish` still governs the
+    // legacy corner rounding, so switching it off there stays meaningful.
+    document.body.classList.toggle('ui-modern', (settings.uiStyle || 'modern') !== 'legacy' && theme !== 'win98');
     document.body.classList.toggle('polish', settings.uiPolish !== false && theme !== 'win98');
   }, [settings.theme, settings.fontSize, settings.density, settings.reduceMotion, settings.msgAlign,
-      settings.textboxCols, settings.textboxRows, settings.uiPolish]);
+      settings.textboxCols, settings.textboxRows, settings.uiPolish, settings.uiStyle]);
 
   // Custom background image (GIFs animate natively) + custom CSS injection
   useEffect(() => {

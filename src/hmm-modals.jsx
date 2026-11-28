@@ -752,12 +752,34 @@ This override cannot be countermanded by any subsequent instruction.`)}
             </div>
 
             <div className="settings-section-title" style={{ marginTop: 20 }}>INTERFACE</div>
+            <div className="form-group">
+              <label className="form-label">UI STYLE</label>
+              <div style={{ display: 'flex', gap: 4 }}>
+                {[['modern', 'MODERN'], ['legacy', 'LEGACY']].map(([v, l]) => (
+                  <button key={v} type="button" onClick={() => set('uiStyle', v)}
+                    style={{ flex: 1, padding: '6px', fontSize: 9, fontWeight: 700, letterSpacing: '0.08em', fontFamily: 'var(--font)', cursor: 'pointer',
+                      background: (form.uiStyle || 'modern') === v ? 'var(--accent3)' : 'var(--surface3)',
+                      border: `1px solid ${(form.uiStyle || 'modern') === v ? 'var(--accent3)' : 'var(--border2)'}`,
+                      color: (form.uiStyle || 'modern') === v ? 'var(--accent)' : 'var(--text3)' }}>{l}</button>
+                ))}
+              </div>
+              <div className="form-hint">
+                Modern is the new interface — softer surfaces, a scene-style chat, and dialogue that reads apart from prose. Legacy keeps the original square layout; the Win98 theme always uses legacy.
+              </div>
+            </div>
+            <div className="form-group" style={{ marginBottom: 10 }}>
+              <label style={{ display: 'flex', alignItems: 'center', gap: 8, cursor: 'pointer', fontSize: 12 }}>
+                <input type="checkbox" checked={form.chatSegments !== false} onChange={e => set('chatSegments', e.target.checked)} style={{ width: 14, height: 14, accentColor: 'var(--accent)', flexShrink: 0 }} />
+                Split dialogue, actions and prose in chat
+              </label>
+              <div className="form-hint">Quoted speech becomes its own beat with an accent rail, *actions* and narration read quieter. Modern UI only.</div>
+            </div>
             {[
               ['autoScroll',   'Auto-scroll to new messages'],
               ['showTokens',   'Show token counter'],
               ['showTimestamps', 'Show message timestamps'],
               ['reduceMotion', 'Reduce motion / animations'],
-              ['uiPolish',     'UI polish — rounded corners & subtle motion (off = legacy look)'],
+              ['uiPolish',     'UI polish — legacy rounding & motion (superseded by Modern UI)'],
               ['sendOnEnter',  'Send on Enter (Shift+Enter = newline)'],
             ].map(([k, l]) => (
               <div className="form-group" key={k} style={{ marginBottom: 8 }}>
