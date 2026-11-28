@@ -674,6 +674,15 @@ const S = {
 // fine) whenever entries are added so returning users get an auto-popup.
 const CHANGELOG = [
   {
+    version: '2026-11-28',
+    date: 'Nov 28, 2026',
+    items: [
+      'New: the character AI assist can be stopped — STOP (or Esc) ends a design-chat reply or a field generation and keeps whatever had already streamed, instead of making you wait it out.',
+      'New: edit your own messages in the character design chat, then SAVE in place or SAVE & RETRY to drop the replies that answered the old wording and ask again. Assistant replies gain RETRY, COPY and delete, and the conversation now survives closing the panel — a chat started on an unsaved character moves onto it when you save.',
+      'New: a real reference picker for the AI character assist — search your library by name, tag or description, see avatars, and keep up to six characters as style references instead of scanning a wall of chips. The reference image box also takes a dropped or pasted image.',
+    ],
+  },
+  {
     version: '2026-11-17',
     date: 'Nov 17, 2026',
     items: [

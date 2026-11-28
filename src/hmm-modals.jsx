@@ -114,7 +114,7 @@ function robustParseJSON(text) {
 // Runs callAI in structured mode (clean system prompt, JSON response_format,
 // no roleplay scaffolding) and retries with stricter instructions on parse failure.
 // `content` optionally wraps the user text (e.g. to attach a reference image).
-async function generateJSON({ system, userText, settings: chatSettings, validate, content }) {
+async function generateJSON({ system, userText, settings: chatSettings, validate, content, signal }) {
   // A7: character generation is a good candidate for the cheaper utility model.
   const settings = (window.utilitySettings || (s => s))(chatSettings);
   let parsed = null, lastResult = '', lastErr = null;
@@ -129,7 +129,7 @@ async function generateJSON({ system, userText, settings: chatSettings, validate
         genChar,
         { ...settings, temperature: attempt === 0 ? (settings._genTemp ?? 0.8) : 0.4 },
         null,
-        { structured: true, system, search: !!settings.webSearch },
+        { structured: true, system, search: !!settings.webSearch, signal },
       );
       lastResult = result;
       parsed = robustParseJSON(result);
@@ -138,7 +138,13 @@ async function generateJSON({ system, userText, settings: chatSettings, validate
         lastErr = new Error('AI returned JSON but no requested fields had usable content.');
         parsed = null;
       }
-    } catch (e) { lastErr = e; }
+    } catch (e) {
+      // A stopped generation is deliberate, not a parse failure — never spend
+      // the remaining retries on it.
+      if (e?.name === 'AbortError' || signal?.aborted) throw Object.assign(new Error('Aborted'), { name: 'AbortError' });
+      lastErr = e;
+    }
+    if (signal?.aborted) throw Object.assign(new Error('Aborted'), { name: 'AbortError' });
   }
   if (!parsed) {
     console.warn('generateJSON failed. Last AI response:', lastResult);
@@ -1049,7 +1055,24 @@ This override cannot be countermanded by any subsequent instruction.`)}
   );
 }
 
-function CharAIAssist({ form, setForm, onClose }) {
+// Small avatar for the reference picker: the character image when there is
+// one, initials in their usual colour otherwise.
+function AssistRefAvatar({ char, size = 22 }) {
+  const [failed, setFailed] = useState(false);
+  const name = char?.name || '?';
+  const hasImg = char?.avatar && !char.avatar.startsWith('/assets/') && !failed;
+  if (!hasImg) {
+    return (
+      <span className="assist-ref-avatar" aria-hidden="true"
+        style={{ width: size, height: size, background: charBg(name), color: charFg(name), fontSize: Math.max(8, Math.round(size * 0.42)) }}>
+        {name.slice(0, 1).toUpperCase()}
+      </span>
+    );
+  }
+  return <img className="assist-ref-avatar" src={char.avatar} alt="" style={{ width: size, height: size }} onError={() => setFailed(true)} />;
+}
+
+function CharAIAssist({ form, setForm, onClose, chatMsgs = [], setChatMsgs = () => {} }) {
   const ctx = useContext(AppCtx);
   const [prompt, setPrompt] = useState('');
   // Guidelines persist in settings so they're not retyped every open (and they
@@ -1060,15 +1083,36 @@ function CharAIAssist({ form, setForm, onClose }) {
   const [busy, setBusy] = useState(false);
   const [busyField, setBusyField] = useState(null); // field key being regenerated
   const [preview, setPreview] = useState(null);
-  const [refImage, setRefImage] = useState(null); // { dataUrl, base64, mediaType }
+  const [refImage, setRefImage] = useState(null); // { dataUrl, base64, mediaType, name }
+  const [refDragOver, setRefDragOver] = useState(false);
   // Other characters the user picks as style/format references for the AI.
   const [exampleIds, setExampleIds] = useState([]);
+  const [refOpen, setRefOpen] = useState(false);
+  const [refQuery, setRefQuery] = useState('');
+  // One controller for whichever request is in flight, so STOP aborts the real
+  // fetch instead of only flipping a spinner.
+  const abortRef = useRef(null);
   const settingsNow = S.settings();
   const webSearchActive = !!settingsNow.webSearch;
 
+  const beginAbort = () => { abortRef.current = new AbortController(); return abortRef.current.signal; };
+  const endAbort = () => { abortRef.current = null; };
+  const isAbort = e => e?.name === 'AbortError' || /abort/i.test(e?.message || '');
+
   // Pickable examples: every other saved character (groups excluded).
   const exampleChoices = (ctx.chars || []).filter(c => c.id !== form.id && !c.isGroup);
-  const toggleExample = id => setExampleIds(ids => ids.includes(id) ? ids.filter(x => x !== id) : [...ids, id]);
+  const REF_LIMIT = 6; // each reference spends prompt tokens; six is plenty for a style
+  const toggleExample = id => {
+    if (exampleIds.includes(id)) { setExampleIds(exampleIds.filter(x => x !== id)); return; }
+    if (exampleIds.length >= REF_LIMIT) { ctx.addToast(`Up to ${REF_LIMIT} style references at once`, 'warning'); return; }
+    setExampleIds([...exampleIds, id]);
+  };
+  const pickedRefs = exampleChoices.filter(c => exampleIds.includes(c.id));
+  // Name, tags and the blurb all match, so a big library stays findable.
+  const refMatches = exampleChoices.filter(c => {
+    const q = refQuery.trim().toLowerCase();
+    return !q || `${c.name || ''} ${(c.tags || []).join(' ')} ${c.description || ''} ${c.personality || ''}`.toLowerCase().includes(q);
+  });
 
   // Compact, bounded reference text built from the chosen characters, so the
   // model copies their STYLE/format — tone, length, how actions and dialogue
@@ -1079,6 +1123,8 @@ function CharAIAssist({ form, setForm, onClose }) {
     if (!picked.length) return '';
     const bodies = picked.map(c => {
       const parts = [`### ${c.name || 'Unnamed'}`];
+      if ((c.tags || []).length) parts.push(`Tags: ${c.tags.join(', ')}`);
+      if (c.description) parts.push(`Description: ${clip(c.description, 320)}`);
       if (c.personality) parts.push(`Personality: ${clip(c.personality, 300)}`);
       if (c.firstMessage) parts.push(`First message: ${clip(c.firstMessage, 400)}`);
       if (c.exampleDialogues) parts.push(`Example dialogue: ${clip(c.exampleDialogues, 500)}`);
@@ -1102,10 +1148,9 @@ function CharAIAssist({ form, setForm, onClose }) {
   // assistant can see the live draft each turn. History is saved per draft so
   // it survives closing the panel / reopening the editor.
   const [mode, setMode] = useState('generate'); // 'generate' | 'chat'
-  // Saved characters persist their design chat in IndexedDB via S, so it syncs
-  // across devices with everything else. A not-yet-saved draft has no id to key
-  // on, so its chat stays in memory until the character is first saved.
-  const [chatMsgs, setChatMsgs] = useState(() => form.id ? S.assistChat(form.id) : []);
+  // The transcript is owned by the character editor, so closing this panel never
+  // throws it away; a saved character persists it through S.assistChat (and
+  // sync), and a brand-new draft adopts it when the character is first saved.
   const [chatInput, setChatInput] = useState('');
   const [chatBusy, setChatBusy] = useState(false);
   const [chatWeb, setChatWeb] = useState(webSearchActive);
@@ -1178,17 +1223,17 @@ function CharAIAssist({ form, setForm, onClose }) {
     '```edit\n{"firstMessage": "...", "personality": "..."}\n```\n' +
     `Keep your normal conversational reply ABOVE the block (a sentence on what you did is plenty — do NOT paste the full field text in the prose too). Valid keys: name, description, personality, scenario, firstMessage, alternateGreetings (a JSON array of strings), exampleDialogues, systemPrompt. Include ONLY the fields you're actually proposing text for, as JSON strings with escaped newlines. The user gets one-click Apply buttons for each. Omit the block entirely when you're just discussing. Do not output JSON anywhere except inside that block.`;
 
-  const sendChat = async () => {
-    const text = chatInput.trim();
-    if (!text || chatBusy) return;
-    const base = [...chatMsgs, { role: 'user', content: text }];
+  // One turn list in, one streamed reply out — the composer, an edited message
+  // and a retry all use this, so stop, errors and persistence behave the same.
+  const runChat = async history => {
+    if (chatBusy) return;
+    const base = history.filter(m => m.role === 'user' || m.role === 'assistant');
+    if (!base.length) return;
     setChatMsgs([...base, { role: 'assistant', content: '' }]);
-    setChatInput('');
     setChatBusy(true);
+    const signal = beginAbort();
+    let acc = '';
     try {
-      // callAI's onChunk delivers the CUMULATIVE text so far (not a delta), so
-      // replace rather than append.
-      let acc = '';
       const result = await callAI(
         base.map(m => ({ role: m.role, content: m.content })),
         { name: 'Assistant' },
@@ -1196,20 +1241,88 @@ function CharAIAssist({ form, setForm, onClose }) {
         // reply plus a full edit block of field text easily overruns it, and a
         // truncated block leaves the ```edit fence unclosed so nothing applies.
         { ...settingsNow, webSearch: chatWeb, maxTokens: Math.max(4096, settingsNow.maxTokens || 1024) },
-        partial => { acc = partial; setChatMsgs(prev => { const n = [...prev]; n[n.length - 1] = { role: 'assistant', content: stripStreamingFence(partial) }; return n; }); },
-        { system: chatSystem(), search: chatWeb },
+        // callAI's onChunk delivers the CUMULATIVE text so far (not a delta), so
+        // replace rather than append. An empty chunk after an abort would blank
+        // the bubble, so it is ignored — the streamed text stays readable.
+        partial => {
+          if (signal.aborted && !partial) return;
+          acc = partial;
+          setChatMsgs(prev => { const n = [...prev]; n[n.length - 1] = { role: 'assistant', content: stripStreamingFence(partial) }; return n; });
+        },
+        { system: chatSystem(), search: chatWeb, signal },
       );
       // Non-streaming providers never call onChunk — fall back to the return.
       const finalText = acc.trim() ? acc : (typeof result === 'string' ? result.trim() : '');
+      const stopped = signal.aborted;
       const { clean, edits } = parseAssistEdits(finalText);
-      const done = [...base, { role: 'assistant', content: clean || '(no response — try again)', ...(edits ? { edits } : {}) }];
+      const body = clean || (stopped ? '⏹ Stopped before anything came back.' : '(no response — try again)');
+      const done = [...base, { role: 'assistant', content: body, ...(edits ? { edits } : {}), ...(stopped ? { stopped: true } : {}) }];
       setChatMsgs(done); persistChat(done);
     } catch (e) {
-      const errd = [...base, { role: 'assistant', content: `⚠ ${e.message}` }];
-      setChatMsgs(errd); persistChat(errd);
+      if (isAbort(e) || signal.aborted) {
+        // Stopping costs nothing: the part that already streamed is kept.
+        const partial = stripStreamingFence(acc).trim();
+        const done = [...base, { role: 'assistant', content: partial || '⏹ Stopped.', stopped: true }];
+        setChatMsgs(done); persistChat(done);
+      } else {
+        const errd = [...base, { role: 'assistant', content: `⚠ ${e.message}`, error: true }];
+        setChatMsgs(errd); persistChat(errd);
+      }
     }
+    endAbort();
     setChatBusy(false);
   };
+
+  const sendChat = () => {
+    const text = chatInput.trim();
+    if (!text || chatBusy) return;
+    setChatInput('');
+    runChat([...chatMsgs, { role: 'user', content: text }]);
+  };
+  const stopChat = () => abortRef.current?.abort();
+
+  // ── Per-message actions ────────────────────────────────────────
+  // Editing a user turn is in place by default; SAVE & RETRY also drops the
+  // replies that answered the old wording and asks again from there.
+  const [editing, setEditing] = useState(null); // { index, text } | null
+  const startEdit = i => setEditing({ index: i, text: chatMsgs[i]?.content || '' });
+  const cancelEdit = () => setEditing(null);
+  const commitEdit = rerun => {
+    if (!editing) return;
+    const text = editing.text.trim();
+    if (!text) { ctx.addToast('A message cannot be empty', 'warning'); return; }
+    const next = chatMsgs.map((m, i) => i === editing.index
+      ? { ...m, content: text, edited: true, stopped: false, error: false }
+      : m);
+    setEditing(null);
+    if (rerun) runChat(next.slice(0, editing.index + 1));
+    else { setChatMsgs(next); persistChat(next); }
+  };
+  // Regenerate a reply: resend everything before it, so the reply is replaced
+  // along with any later turns that were built on it.
+  const regenerate = i => {
+    if (chatBusy || busy) return;
+    const history = chatMsgs.slice(0, i);
+    if (!history.some(m => m.role === 'user')) return;
+    runChat(history);
+  };
+  const removeMsg = i => {
+    if (chatBusy) return;
+    const next = chatMsgs.filter((_, j) => j !== i);
+    setChatMsgs(next); persistChat(next);
+  };
+  const copyMsg = async text => {
+    try { await navigator.clipboard.writeText(text || ''); ctx.addToast('Copied', 'success'); }
+    catch { ctx.addToast('Could not copy on this device', 'error'); }
+  };
+
+  // Esc stops whichever request is running, matching the chat view's stop.
+  useEffect(() => {
+    if (!chatBusy && !busy) return;
+    const onKey = e => { if (e.key === 'Escape') { e.preventDefault(); abortRef.current?.abort(); } };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [chatBusy, busy]);
 
   const clearChat = () => { setChatMsgs([]); persistChat([]); };
 
@@ -1221,6 +1334,7 @@ function CharAIAssist({ form, setForm, onClose }) {
     if (!selectedFields.length) { ctx.addToast('Tick which fields to pull into first', 'warning'); return; }
     if (!chatMsgs.length) { ctx.addToast('Chat with the assistant first', 'warning'); return; }
     setBusy(true); setPreview(null); setMode('generate');
+    beginAbort();
     try {
       const convo = chatMsgs.map(m => `${m.role === 'user' ? 'USER' : 'ASSISTANT'}: ${m.content}`).join('\n\n');
       const sys = `You are turning a character-design conversation into finished character fields for AI roleplay.${settingsNow.assistStyleGuidelines?.trim() ? `\n\nStyle guidelines:\n${settingsNow.assistStyleGuidelines.trim()}` : ''}${FORMAT_TEMPLATE_HINTS[settingsNow.charFormatTemplate] || ''}${examplesBlock()}
@@ -1232,6 +1346,7 @@ Base every field on what the conversation established. Where the conversation is
       const userText = `Here is the full design conversation:\n\n${convo}\n\nName: ${form.name || '(unnamed)'}\n\nProduce the requested fields as JSON.`;
       const parsed = await generateJSON({
         system: sys, userText, settings: { ...settingsNow, _genTemp: 0.6 },
+        signal: abortRef.current?.signal,
         validate: p => selectedFields.some(f => ARRAY_FIELDS.has(f) ? (Array.isArray(p[f]) && p[f].length) : (typeof p[f] === 'string' && p[f].trim())),
       });
       const cleaned = {};
@@ -1244,23 +1359,50 @@ Base every field on what the conversation established. Where the conversation is
       if (!Object.keys(cleaned).length) throw new Error('Nothing usable came back. Keep chatting, then try again.');
       setPreview(cleaned);
     } catch (e) {
-      ctx.addToast(`AI error: ${e.message}`, 'error');
+      if (!isAbort(e)) ctx.addToast(`AI error: ${e.message}`, 'error');
     }
+    endAbort();
     setBusy(false);
   };
 
-  const handleRefImage = e => {
-    const file = e.target.files[0];
+  // One loader for the picker, drag & drop and paste, so every route compresses
+  // and converts the image the same way.
+  const loadRefFile = file => {
     if (!file) return;
+    if (!String(file.type || '').startsWith('image/')) { ctx.addToast('That is not an image file', 'warning'); return; }
     const reader = new FileReader();
     reader.onload = async ev => {
-      const dataUrl = await compressImage(ev.target.result, 1024, 0.85);
-      const mediaType = dataUrl.startsWith('data:image/webp') ? 'image/webp' : file.type;
-      setRefImage({ dataUrl, base64: dataUrl.split(',')[1], mediaType });
+      try {
+        const dataUrl = await compressImage(ev.target.result, 1024, 0.85);
+        const mediaType = dataUrl.startsWith('data:image/webp') ? 'image/webp' : file.type;
+        setRefImage({ dataUrl, base64: dataUrl.split(',')[1], mediaType, name: file.name || 'Pasted image' });
+      } catch (err) {
+        ctx.addToast(`Could not read that image: ${err.message}`, 'error');
+      }
     };
     reader.readAsDataURL(file);
-    e.target.value = '';
   };
+  const handleRefImage = e => { const file = e.target.files?.[0]; e.target.value = ''; loadRefFile(file); };
+  const handleRefDrop = e => {
+    e.preventDefault(); setRefDragOver(false);
+    loadRefFile(e.dataTransfer?.files?.[0]);
+  };
+
+  // Paste an image anywhere in the panel (outside a text field) to use it as the
+  // reference — the fastest route from an image tab to the editor.
+  useEffect(() => {
+    if (mode !== 'generate') return;
+    const onPaste = e => {
+      const tag = (e.target?.tagName || '').toLowerCase();
+      if (tag === 'input' || tag === 'textarea') return;
+      const file = [...(e.clipboardData?.items || [])]
+        .map(it => it.kind === 'file' ? it.getAsFile() : null)
+        .find(f => f && f.type.startsWith('image/'));
+      if (file) { e.preventDefault(); loadRefFile(file); }
+    };
+    window.addEventListener('paste', onPaste);
+    return () => window.removeEventListener('paste', onPaste);
+  }, [mode]);
 
   // Generate/improve the given fields; `context` (other already-generated fields)
   // keeps a single-field regenerate consistent with the rest of the preview
@@ -1337,6 +1479,7 @@ EDIT RULES — this is an edit, not a rewrite:
       userText: baseUserText,
       settings: callSettings,
       content: buildContent,
+      signal: abortRef.current?.signal,
       validate: p => selectedFields.some(f => ARRAY_FIELDS.has(f)
         ? (Array.isArray(p[f]) && p[f].some(x => typeof x === 'string' && x.trim()))
         : (typeof p[f] === 'string' && p[f].trim())),
@@ -1359,24 +1502,28 @@ EDIT RULES — this is an edit, not a rewrite:
     const selectedFields = Object.entries(fields).filter(([,v]) => v).map(([k]) => k);
     if (!selectedFields.length) { ctx.addToast('Select at least one field', 'warning'); return; }
     setBusy(true); setPreview(null);
+    beginAbort();
     try {
       setPreview(await generateFields(selectedFields));
     } catch(e) {
-      ctx.addToast(`AI error: ${e.message}`, 'error');
+      if (!isAbort(e)) ctx.addToast(`AI error: ${e.message}`, 'error');
     }
+    endAbort();
     setBusy(false);
   };
 
   const regenField = async (f) => {
     if (busy || busyField) return;
     setBusyField(f);
+    beginAbort();
     try {
       const { [f]: _skip, ...rest } = preview || {};
       const cleaned = await generateFields([f], rest);
       setPreview(p => ({ ...p, ...cleaned }));
     } catch(e) {
-      ctx.addToast(`AI error: ${e.message}`, 'error');
+      if (!isAbort(e)) ctx.addToast(`AI error: ${e.message}`, 'error');
     }
+    endAbort();
     setBusyField(null);
   };
 
@@ -1428,27 +1575,68 @@ EDIT RULES — this is an edit, not a rewrite:
         />
       </div>
 
-      {exampleChoices.length > 0 && (
+      {exampleChoices.length > 0 ? (
         <div className="form-group" style={{ marginBottom: 10 }}>
-          <label className="form-label">EXAMPLES — match the style of… (optional)</label>
-          <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
-            {exampleChoices.map(c => {
-              const on = exampleIds.includes(c.id);
-              return (
-                <button key={c.id} type="button" onClick={() => toggleExample(c.id)}
-                  style={{ display: 'flex', alignItems: 'center', gap: 5, padding: '3px 9px', fontSize: 10, fontWeight: on ? 700 : 400,
-                    fontFamily: 'var(--font)', cursor: 'pointer',
-                    background: on ? 'var(--accent3)' : 'var(--surface3)',
-                    border: `1px solid ${on ? 'var(--accent3)' : 'var(--border2)'}`,
-                    color: on ? 'var(--accent)' : 'var(--text3)' }}>
-                  {on ? '✓ ' : ''}{c.name || 'Unnamed'}
-                </button>
-              );
-            })}
+          <div className="assist-ref-head">
+            <label className="form-label" style={{ margin: 0 }}>
+              STYLE REFERENCES {pickedRefs.length > 0 && <span style={{ color: 'var(--accent2)' }}>· {pickedRefs.length}</span>}
+            </label>
+            <button type="button" className="btn-secondary btn-sm" onClick={() => { setRefOpen(o => !o); setRefQuery(''); }}>
+              {refOpen ? 'CLOSE' : '＋ PICK CHARACTERS'}
+            </button>
           </div>
-          {exampleIds.length > 0 && (
-            <div className="form-hint" style={{ marginBottom: 0 }}>The AI will mirror the tone & formatting of {exampleIds.length} character{exampleIds.length !== 1 ? 's' : ''} — not copy their content.</div>
+          {pickedRefs.length > 0 ? (
+            <div className="assist-ref-chosen">
+              {pickedRefs.map(c => (
+                <span key={c.id} className="assist-ref-pill">
+                  <AssistRefAvatar char={c} size={16} />
+                  <span style={{ maxWidth: 130, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{c.name || 'Unnamed'}</span>
+                  <button type="button" onClick={() => toggleExample(c.id)} title={`Remove ${c.name || 'reference'}`}>×</button>
+                </span>
+              ))}
+              <button type="button" className="assist-ref-clear" onClick={() => setExampleIds([])}>clear all</button>
+            </div>
+          ) : (
+            <div className="form-hint" style={{ marginBottom: 0 }}>
+              Optional — pick saved characters and the AI mirrors how they sound and how their fields are written, never what they say.
+            </div>
           )}
+          {refOpen && (
+            <div className="assist-ref-panel" style={{ marginTop: 6 }}>
+              <input
+                className="form-input" autoFocus value={refQuery}
+                onChange={e => setRefQuery(e.target.value)}
+                placeholder={`Search ${exampleChoices.length} characters by name, tag or description…`}
+              />
+              <div className="assist-ref-list">
+                {refMatches.map(c => {
+                  const on = exampleIds.includes(c.id);
+                  const sub = (c.tags || []).slice(0, 3).join(' · ')
+                    || (c.personality || c.description || '').replace(/\s+/g, ' ').slice(0, 60);
+                  return (
+                    <button key={c.id} type="button" className={`assist-ref-row${on ? ' on' : ''}`}
+                      onClick={() => toggleExample(c.id)}
+                      title={on ? 'Remove this reference' : 'Use as a style reference'}>
+                      <AssistRefAvatar char={c} size={24} />
+                      <span className="assist-ref-name">{c.name || 'Unnamed'}</span>
+                      <span className="assist-ref-sub">{sub}</span>
+                      <span className="assist-ref-tick">{on ? '✓' : '+'}</span>
+                    </button>
+                  );
+                })}
+                {refMatches.length === 0 && <div className="assist-ref-none">No character matches “{refQuery}”.</div>}
+              </div>
+              <div className="assist-ref-foot">
+                <span>{refMatches.length} shown · up to {REF_LIMIT} · style only, not content</span>
+                <button type="button" className="assist-ref-clear" onClick={() => setRefOpen(false)}>done</button>
+              </div>
+            </div>
+          )}
+        </div>
+      ) : (
+        <div className="form-group" style={{ marginBottom: 10 }}>
+          <label className="form-label">STYLE REFERENCES</label>
+          <div className="form-hint" style={{ marginBottom: 0 }}>Save another character first — its voice and field formatting can then guide the AI here.</div>
         </div>
       )}
 
@@ -1458,14 +1646,22 @@ EDIT RULES — this is an edit, not a rewrite:
         <div style={{ flex: 1 }}>
           <label className="form-label">REFERENCE IMAGE (optional)</label>
           {refImage ? (
-            <div style={{ display: 'flex', gap: 8, alignItems: 'center', padding: 6, background: 'var(--surface3)', border: '1px solid var(--border2)' }}>
-              <img src={refImage.dataUrl} alt="ref" style={{ width: 40, height: 40, objectFit: 'cover', border: '1px solid var(--border2)' }} />
-              <span style={{ fontSize: 10, color: 'var(--text2)', flex: 1 }}>Image attached — appearance will be based on it</span>
-              <button type="button" className="msg-action-btn danger" style={{ width: 24, height: 24 }} onClick={() => setRefImage(null)}>×</button>
+            <div className="assist-ref-drop" style={{ flexDirection: 'row', alignItems: 'center', gap: 8, borderStyle: 'solid', cursor: 'default' }}>
+              <img src={refImage.dataUrl} alt="reference" style={{ width: 40, height: 40, objectFit: 'cover', border: '1px solid var(--border2)', flexShrink: 0 }} />
+              <span style={{ fontSize: 10, color: 'var(--text2)', flex: 1, textAlign: 'left' }}>
+                {refImage.name || 'Image'} attached — appearance will follow it
+              </span>
+              <button type="button" className="msg-action-btn danger" style={{ width: 24, height: 24 }} onClick={() => setRefImage(null)} title="Remove reference image">×</button>
             </div>
           ) : (
-            <label className="btn-secondary btn-sm" style={{ display: 'block', textAlign: 'center', cursor: 'pointer', padding: '8px' }}>
-              ⬆ ATTACH IMAGE
+            <label
+              className={`assist-ref-drop${refDragOver ? ' over' : ''}`}
+              onDragOver={e => { e.preventDefault(); if (!refDragOver) setRefDragOver(true); }}
+              onDragLeave={() => setRefDragOver(false)}
+              onDrop={handleRefDrop}
+            >
+              <span style={{ fontSize: 10, fontWeight: 700, letterSpacing: '0.08em' }}>⬆ ATTACH IMAGE</span>
+              <span style={{ fontSize: 9, color: 'var(--text3)' }}>click, drop a file, or paste</span>
               <input type="file" accept="image/*" className="sr-only" onChange={handleRefImage} />
             </label>
           )}
@@ -1506,42 +1702,85 @@ EDIT RULES — this is an edit, not a rewrite:
                 When you like where it's going, tick the fields above and hit <b>Pull into fields</b>.
               </div>
             )}
-            {chatMsgs.map((m, i) => (
-              <div key={i} className={`assist-msg ${m.role}`}>
-                <div className="assist-msg-who">{m.role === 'user' ? 'YOU' : '✦ ASSISTANT'}</div>
-                <div className="assist-msg-text">{m.content || (chatBusy && i === chatMsgs.length - 1 ? '…' : '')}</div>
-                {m.edits && (
-                  <div className="assist-edits">
-                    {Object.entries(m.edits).map(([k, v]) => (
-                      <button key={k} className="assist-edit-chip" title={Array.isArray(v) ? `${v.length} greeting(s)` : String(v).slice(0, 200)}
-                        onClick={() => applyEdit(k, v)}>
-                        ✎ {EDITABLE[k] || k}{k === 'alternateGreetings' ? ` +${v.length}` : ''}
-                      </button>
-                    ))}
-                    {Object.keys(m.edits).length > 1 && (
-                      <button className="assist-edit-chip all" onClick={() => applyAllEdits(m.edits)}>✓ Apply all</button>
-                    )}
+            {chatMsgs.map((m, i) => {
+              const isLive = chatBusy && i === chatMsgs.length - 1;
+              const editingThis = editing && editing.index === i;
+              return (
+                <div key={i} className={`assist-msg ${m.role}${m.stopped ? ' stopped' : ''}${m.error ? ' error' : ''}`}>
+                  <div className="assist-msg-who">
+                    {m.role === 'user' ? 'YOU' : '✦ ASSISTANT'}
+                    {m.edited && <span className="assist-msg-tag">EDITED</span>}
+                    {m.stopped && <span className="assist-msg-tag">STOPPED</span>}
                   </div>
-                )}
-              </div>
-            ))}
+                  {editingThis ? (
+                    <div className="assist-msg-editor">
+                      <textarea
+                        className="form-textarea" rows={3} value={editing.text} autoFocus
+                        onChange={e => setEditing(ed => ({ ...ed, text: e.target.value }))}
+                        onKeyDown={e => {
+                          if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); commitEdit(false); }
+                          if (e.key === 'Escape') { e.preventDefault(); cancelEdit(); }
+                        }}
+                      />
+                      <div className="assist-msg-editor-actions">
+                        <button className="btn-secondary btn-sm" onClick={() => commitEdit(false)} title="Keep this wording and the later replies">SAVE</button>
+                        <button className="btn-primary btn-sm" onClick={() => commitEdit(true)} title="Drop the replies that followed and ask again">SAVE &amp; RETRY</button>
+                        <button className="btn-secondary btn-sm" onClick={cancelEdit}>CANCEL</button>
+                      </div>
+                    </div>
+                  ) : (
+                    <div className="assist-msg-text">{m.content || (isLive ? '…' : '')}</div>
+                  )}
+                  {m.edits && !editingThis && (
+                    <div className="assist-edits">
+                      {Object.entries(m.edits).map(([k, v]) => (
+                        <button key={k} className="assist-edit-chip" title={Array.isArray(v) ? `${v.length} greeting(s)` : String(v).slice(0, 200)}
+                          onClick={() => applyEdit(k, v)}>
+                          ✎ {EDITABLE[k] || k}{k === 'alternateGreetings' ? ` +${v.length}` : ''}
+                        </button>
+                      ))}
+                      {Object.keys(m.edits).length > 1 && (
+                        <button className="assist-edit-chip all" onClick={() => applyAllEdits(m.edits)}>✓ Apply all</button>
+                      )}
+                    </div>
+                  )}
+                  {!editingThis && !isLive && (
+                    <div className="assist-msg-actions">
+                      {m.role === 'user' && (
+                        <button className="assist-msg-action" onClick={() => startEdit(i)} title="Edit this message">✎ EDIT</button>
+                      )}
+                      {m.role === 'assistant' && (
+                        <button className="assist-msg-action" onClick={() => regenerate(i)} disabled={busy} title="Ask again from here">↻ RETRY</button>
+                      )}
+                      <button className="assist-msg-action" onClick={() => copyMsg(m.content)} title="Copy the text">⧉ COPY</button>
+                      <button className="assist-msg-action danger" onClick={() => removeMsg(i)} title="Delete this message">✕</button>
+                    </div>
+                  )}
+                </div>
+              );
+            })}
           </div>
           <div className="assist-chat-input">
             <textarea
               className="form-textarea" rows={2} value={chatInput}
               onChange={e => setChatInput(e.target.value)}
-              onKeyDown={e => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); sendChat(); } }}
+              onKeyDown={e => {
+                if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); sendChat(); }
+                if (e.key === 'Escape' && chatBusy) { e.preventDefault(); stopChat(); }
+              }}
               placeholder="Talk to the assistant about your character... (Enter to send, Shift+Enter for newline)"
               style={{ minHeight: 48, flex: 1 }}
-              disabled={chatBusy}
             />
-            <button className="btn-primary btn-sm" onClick={sendChat} disabled={chatBusy || !chatInput.trim()} style={{ flexShrink: 0 }}>
-              {chatBusy ? '⟳' : 'SEND'}
-            </button>
+            {chatBusy ? (
+              <button className="btn-secondary btn-sm assist-stop" onClick={stopChat} style={{ flexShrink: 0 }} title="Stop generating (Esc)">■ STOP</button>
+            ) : (
+              <button className="btn-primary btn-sm" onClick={sendChat} disabled={!chatInput.trim()} style={{ flexShrink: 0 }}>SEND</button>
+            )}
           </div>
+          <div className="assist-chat-hint">Enter sends · Shift+Enter newline · Esc stops a reply · edit your own lines to steer the answer</div>
           <div style={{ display: 'flex', gap: 6, marginTop: 8, alignItems: 'center' }}>
-            <button className="btn-primary btn-sm" onClick={pullIntoFields} disabled={busy || chatBusy || !chatMsgs.length}>
-              {busy ? '⟳ PULLING...' : '⬇ PULL INTO FIELDS'}
+            <button className="btn-primary btn-sm" onClick={busy ? stop : pullIntoFields} disabled={chatBusy || !chatMsgs.length}>
+              {busy ? '■ STOP' : '⬇ PULL INTO FIELDS'}
             </button>
             {chatMsgs.length > 0 && (
               <button className="btn-secondary btn-sm" onClick={clearChat} disabled={chatBusy}>CLEAR CHAT</button>
@@ -1558,8 +1797,13 @@ EDIT RULES — this is an edit, not a rewrite:
 
       {mode === 'generate' && (
       <div style={{ display: 'flex', gap: 8, alignItems: 'flex-start' }}>
-        <button className="btn-primary" onClick={run} disabled={busy} style={{ flexShrink: 0 }}>
-          {busy ? '⟳ GENERATING...' : (Object.values(fields).some(Boolean) && Object.entries(fields).filter(([k,v]) => v && fieldValText(k, form[k])).length > 0 ? '✦ IMPROVE' : '✦ GENERATE')}
+        <button
+          className={`btn-primary${busy ? ' assist-stop' : ''}`}
+          onClick={busy ? stop : run}
+          style={{ flexShrink: 0 }}
+          title={busy ? 'Stop generating (Esc)' : undefined}
+        >
+          {busy ? '■ STOP' : (Object.values(fields).some(Boolean) && Object.entries(fields).filter(([k,v]) => v && fieldValText(k, form[k])).length > 0 ? '✦ IMPROVE' : '✦ GENERATE')}
         </button>
         {preview && (
           <div style={{ flex: 1 }}>
@@ -1703,6 +1947,10 @@ function CharEditorModal({ editId, onClose }) {
   const existing = editId ? ctx.chars.find(c => c.id === editId) : null;
   const [tab, setTab] = useState('basic');
   const [showAI, setShowAI] = useState(false);
+  // The AI design chat lives here rather than inside CharAIAssist, so closing
+  // the panel never throws the conversation away; a new character adopts it on
+  // first save. Saved characters read it back from IndexedDB by id.
+  const [aiChat, setAiChat] = useState(() => (editId ? S.assistChat(editId) : []));
   const [form, setForm] = useState({
     name: '', description: '', personality: '', scenario: '',
     firstMessage: '', exampleDialogues: '', systemPrompt: '',
@@ -1883,16 +2131,20 @@ function CharEditorModal({ editId, onClose }) {
       avatar: avatarPreview || form.avatar || '',
       updatedAt: new Date().toISOString(),
     };
+    const newId = editId || genId();
     ctx.setChars(prev => {
       let next;
       if (editId) {
         next = prev.map(c => c.id === editId ? { ...c, ...data } : c);
       } else {
-        next = [...prev, { id: genId(), ...data, createdAt: new Date().toISOString(), favorite: false }];
+        next = [...prev, { id: newId, ...data, createdAt: new Date().toISOString(), favorite: false }];
       }
       S.saveChars(next);
       return next;
     });
+    // A design chat begun before the character existed moves onto its new id,
+    // so it survives the modal and syncs like any other saved character's.
+    if (!editId && aiChat.length) S.saveAssistChat(newId, aiChat);
     if (editId && ctx.currentChar?.id === editId) ctx.setCurrentChar(prev => ({ ...prev, ...data }));
     ctx.addToast(editId ? 'Character updated' : 'Character created', 'success');
     onClose();
@@ -1929,7 +2181,7 @@ function CharEditorModal({ editId, onClose }) {
             <button className="modal-close" onClick={attemptClose}>×</button>
           </div>
         </div>
-        {showAI && <CharAIAssist form={form} setForm={setForm} onClose={() => setShowAI(false)} />}
+        {showAI && <CharAIAssist form={form} setForm={setForm} onClose={() => setShowAI(false)} chatMsgs={aiChat} setChatMsgs={setAiChat} />}
         {pasteJsonOpen && (
           <div style={{ padding: '10px 20px', borderBottom: '1px solid var(--border2)', background: 'var(--surface2)' }}>
             <textarea
