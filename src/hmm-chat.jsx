@@ -4,7 +4,7 @@ const { AppCtx, S, genId, estimateTokens, contextTokensFromMessages, modelContex
   assistReviewNext, assistReviewText, assistReviewCycle,
   assistScopeFromDraft, assistScopeSplice, assistTonePresets, assistToneHint,
   groupContinueSpeaker,
-  nextGroupSpeaker, parseDirectorChoice, normalizeGroupReplies, formatTime, renderMarkdown, charBg, charFg, callAI, buildSystemPrompt, summarizeMessages, compressImage, downloadCharJson, downloadCharPng, avatarPx, providerProfile, shouldAutoSummarize, utilitySettings, chatToMarkdown, chatToJson, chatToHtml } = window;
+  nextGroupSpeaker, parseDirectorChoice, normalizeGroupReplies, formatTime, renderMarkdown, renderChatMarkdown, charBg, charFg, callAI, buildSystemPrompt, summarizeMessages, compressImage, downloadCharJson, downloadCharPng, avatarPx, providerProfile, shouldAutoSummarize, utilitySettings, chatToMarkdown, chatToJson, chatToHtml } = window;
 const { CharAvatar, Textbox } = window;
 
 function UserAvatar({ persona, size = 32 }) {
@@ -79,6 +79,12 @@ function Message({ msg, char, settings, isStreaming, isLatest, grouped, onDelete
 
   const hasBranches = msg.branches && msg.branches.length > 1;
 
+  // Modern chat splits quoted dialogue and *actions* out of prose so the three
+  // read differently; legacy (and Win98) keeps one flat markdown column.
+  const renderBody = text => (settings?.uiStyle !== 'legacy' && settings?.theme !== 'win98' && settings?.chatSegments !== false)
+    ? renderChatMarkdown(text)
+    : renderMarkdown(text);
+
   const handleCopy = async () => {
     try { await navigator.clipboard.writeText(textContent); } catch {}
     setCopied(true);
@@ -108,11 +114,13 @@ function Message({ msg, char, settings, isStreaming, isLatest, grouped, onDelete
     <div className={`msg${isUser ? ' user' : ' assistant'}${isNarrator ? ' narrator' : ''}${msg.pinned ? ' pinned' : ''}${grouped ? ' grouped' : ''}`} data-msg-id={msg.id} onTouchStart={onTouchStart} onTouchEnd={onTouchEnd} style={isNarrator ? { borderLeft: '2px solid var(--warning)', paddingLeft: 10 } : msg.pinned ? { borderLeft: '2px solid var(--accent)' } : {}}>
       {grouped
         ? <div className="msg-gutter">{settings?.showTimestamps !== false ? formatTime(msg.timestamp) : ''}</div>
-        : isNarrator
-          ? <div style={{ width: 42, height: 42, background: 'var(--surface3)', border: '1px dashed var(--warning)', color: 'var(--warning)', display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: 17, flexShrink: 0 }}>◈</div>
-          : isUser
-            ? <UserAvatar persona={settings?.activePersona} size={avatarPx(settings, 42)} />
-            : <CharAvatar char={char} size={avatarPx(settings, 42)} />
+        : <div className="msg-avatar">
+            {isNarrator
+              ? <div style={{ width: 42, height: 42, background: 'var(--surface3)', border: '1px dashed var(--warning)', color: 'var(--warning)', display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: 17, flexShrink: 0 }}>◈</div>
+              : isUser
+                ? <UserAvatar persona={settings?.activePersona} size={avatarPx(settings, 42)} />
+                : <CharAvatar char={char} size={avatarPx(settings, 42)} />}
+          </div>
       }
       <div className="msg-body">
         {!grouped && (
@@ -164,7 +172,7 @@ function Message({ msg, char, settings, isStreaming, isLatest, grouped, onDelete
           <div
             className="msg-content"
             dangerouslySetInnerHTML={{
-              __html: renderMarkdown(textContent) + (isStreaming ? '<span class="cursor"></span>' : '')
+              __html: renderBody(textContent) + (isStreaming ? '<span class="cursor"></span>' : '')
             }}
           />
         )}

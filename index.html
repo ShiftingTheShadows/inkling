@@ -917,6 +917,230 @@ body.reduce-motion .tbx-next { animation: none; }
 .import-drop { transition: background 0.15s, border-color 0.15s; }
 
 /* ════════════════════════════════════════════════
+   MODERN UI (body.ui-modern) — the default interface.
+   A layer over the same markup and the same theme variables, so every
+   theme keeps working. Settings → Interface → UI STYLE → Legacy removes
+   the class and gives back the original square interface; Win98 always
+   uses legacy. Motion is neutralised by reduce-motion above.
+   ════════════════════════════════════════════════ */
+body.ui-modern .app { grid-template-rows: 54px 1fr 24px; }
+
+/* ── Top bar ── */
+body.ui-modern .topbar {
+  height: 54px; padding: 0 16px;
+  background: color-mix(in oklab, var(--surface) 82%, transparent);
+  background-image: none;
+  backdrop-filter: blur(14px) saturate(1.15); -webkit-backdrop-filter: blur(14px) saturate(1.15);
+  border-bottom: 1px solid color-mix(in oklab, var(--border2) 65%, transparent);
+}
+body.ui-modern .logo-text { font-size: 15px; letter-spacing: 0.14em; }
+body.ui-modern .logo svg { filter: drop-shadow(0 0 9px color-mix(in oklab, var(--accent) 45%, transparent)); }
+body.ui-modern .cmd-trigger { max-width: 420px; padding: 8px 14px; border-radius: 999px; border-color: transparent; background: color-mix(in oklab, var(--surface2) 90%, transparent); }
+body.ui-modern .cmd-trigger:hover { background: var(--surface3); border-color: transparent; color: var(--text2); }
+body.ui-modern .cmd-kbd { border-radius: 5px; border-color: transparent; background: var(--surface3); }
+body.ui-modern .btn-icon { border-radius: 10px; transition: background 0.16s ease, color 0.16s ease, transform 0.16s ease; }
+body.ui-modern .btn-icon:hover { background: color-mix(in oklab, var(--accent) 10%, var(--surface2)); border-color: transparent; transform: translateY(-1px); }
+
+/* ── Sidebar ── */
+body.ui-modern .sidebar { background: linear-gradient(180deg, color-mix(in oklab, var(--surface) 96%, var(--accent) 4%), var(--surface));
+  border-right: 1px solid color-mix(in oklab, var(--border2) 55%, transparent); }
+body.ui-modern .sidebar-search { padding: 12px; border-bottom: none; }
+body.ui-modern .sidebar-search input { background: var(--surface2); border-radius: 9px; padding: 8px 10px; }
+body.ui-modern .sidebar-search input:focus { box-shadow: 0 0 0 2px color-mix(in oklab, var(--accent) 16%, transparent); }
+body.ui-modern .char-filters { gap: 5px; padding: 2px 12px 10px; border-bottom: none; }
+body.ui-modern .filter-btn { border: none; background: transparent; border-radius: 999px; }
+body.ui-modern .filter-btn:hover { background: var(--surface2); }
+body.ui-modern .filter-btn.active { background: color-mix(in oklab, var(--accent) 15%, transparent); color: var(--accent); }
+body.ui-modern .char-group-head { border-radius: 8px; }
+body.ui-modern .char-list { padding: 0 8px 8px; }
+body.ui-modern .char-card { border: 1px solid transparent; border-left: 2px solid transparent;
+  border-radius: 11px; margin-bottom: 2px; padding: 9px 10px; gap: 11px;
+  transition: background 0.16s ease, padding-left 0.16s ease, border-color 0.16s ease; }
+body.ui-modern .char-card:hover { background: color-mix(in oklab, var(--surface3) 75%, transparent); padding-left: 11px;
+  border-color: color-mix(in oklab, var(--border2) 55%, transparent); }
+body.ui-modern .char-card.active { background: color-mix(in oklab, var(--accent) 12%, var(--surface2)); border-left-color: var(--accent); }
+body.ui-modern .char-card img, body.ui-modern .char-card .char-avatar { border-radius: 10px; }
+body.ui-modern .char-card-name { font-size: 12.5px; }
+body.ui-modern .tag { border-color: transparent; background: color-mix(in oklab, var(--surface3) 85%, transparent); border-radius: 999px; }
+body.ui-modern .btn-new-char { margin: 8px; border-radius: 10px; box-shadow: 0 4px 14px color-mix(in oklab, var(--accent) 12%, transparent); }
+body.ui-modern .btn-new-char:hover { box-shadow: 0 6px 20px color-mix(in oklab, var(--accent) 26%, transparent); }
+
+/* ── Chat header & context bar ── */
+body.ui-modern .chat-header { height: 58px; padding: 0 18px;
+  background: color-mix(in oklab, var(--surface) 78%, transparent);
+  backdrop-filter: blur(14px); -webkit-backdrop-filter: blur(14px);
+  border-bottom: 1px solid color-mix(in oklab, var(--border2) 55%, transparent); }
+body.ui-modern .chat-header img { border-radius: 11px; }
+body.ui-modern .chat-name { font-size: 14px; font-weight: 700; }
+body.ui-modern .chat-status { font-size: 10px; opacity: 0.85; }
+body.ui-modern .context-bar { height: 3px; background: transparent; }
+body.ui-modern .context-fill { border-radius: 999px; background: linear-gradient(90deg, var(--accent3), var(--accent)); }
+body.ui-modern .hdr-menu { border-radius: 12px; padding: 6px; border-color: color-mix(in oklab, var(--border3) 65%, transparent); }
+body.ui-modern .hdr-menu-item { border-radius: 8px; }
+body.ui-modern .search-bar { background: color-mix(in oklab, var(--surface2) 80%, transparent); border-bottom-color: color-mix(in oklab, var(--border) 55%, transparent); }
+
+/* ── Messages: cards, avatars, entrance ── */
+body.ui-modern .messages-container { padding: 22px 26px 14px; gap: 2px; }
+body.ui-modern .msg { gap: 13px; padding: 7px 4px; align-items: flex-start;
+  border-radius: 18px; animation: ui-msg-in 0.32s cubic-bezier(0.2, 0.8, 0.2, 1) both; }
+@keyframes ui-msg-in { from { opacity: 0; transform: translateY(10px) scale(0.995); } to { opacity: 1; transform: none; } }
+body.ui-modern .msg:hover { background: transparent; }
+body.ui-modern .msg.grouped { animation: none; padding: 2px 4px; }
+body.ui-modern .msg-avatar { flex-shrink: 0; line-height: 0; }
+body.ui-modern .msg-avatar img, body.ui-modern .msg-avatar > div {
+  border-radius: 13px !important; border-color: color-mix(in oklab, var(--border2) 65%, transparent) !important;
+  box-shadow: 0 2px 10px rgba(0,0,0,0.16); }
+body.ui-modern .msg-body {
+  flex: 1; min-width: 0; padding: 11px 16px 9px; border-radius: 16px;
+  background: color-mix(in oklab, var(--surface2) 70%, transparent);
+  border: 1px solid color-mix(in oklab, var(--border2) 55%, transparent);
+  transition: border-color 0.18s ease, background 0.18s ease, box-shadow 0.18s ease; }
+body.ui-modern .msg:hover .msg-body { border-color: color-mix(in oklab, var(--accent) 28%, var(--border2)); }
+body.ui-modern .msg.grouped .msg-body { background: transparent; border-color: transparent; padding: 1px 16px 3px; }
+body.ui-modern .msg.user { flex-direction: row-reverse; }
+body.ui-modern .msg.user .msg-body {
+  background: linear-gradient(135deg, color-mix(in oklab, var(--accent) 13%, var(--surface2)), color-mix(in oklab, var(--accent) 6%, var(--surface2)));
+  border-color: color-mix(in oklab, var(--accent) 26%, transparent); }
+body.ui-modern .msg.user.grouped .msg-body { background: transparent; border-color: transparent; }
+body.ui-modern .msg.user .msg-meta { justify-content: flex-end; }
+body.ui-modern .msg.narrator .msg-body { background: color-mix(in oklab, var(--warning) 7%, var(--surface2)); }
+body.ui-modern .msg-meta { margin-bottom: 5px; }
+body.ui-modern .msg-author { font-size: 10.5px; letter-spacing: 0.07em; text-transform: uppercase; }
+body.ui-modern .msg-time { font-size: 9px; opacity: 0.75; }
+body.ui-modern .msg-content { max-width: 74ch; line-height: 1.85; }
+body.ui-modern .msg-footer { margin-top: 6px; min-height: 18px; }
+body.ui-modern .msg-actions { gap: 3px; opacity: 0.35; }
+body.ui-modern .msg:hover .msg-actions, body.ui-modern .msg-actions:focus-within { opacity: 1; }
+body.ui-modern .msg-action-btn { width: 26px; height: 24px; border: none; background: transparent; border-radius: 7px;
+  transition: background 0.14s ease, color 0.14s ease; }
+body.ui-modern .msg-action-btn:hover { background: color-mix(in oklab, var(--accent) 14%, transparent); border-color: transparent; }
+body.ui-modern .msg-action-btn.danger:hover { background: color-mix(in oklab, var(--danger) 14%, transparent); }
+body.ui-modern .msg-image, body.ui-modern .embed-img { border-radius: 12px; }
+body.ui-modern .msg-gutter { padding-top: 4px; }
+body.ui-modern .branch-btn { border-radius: 7px; border: none; background: color-mix(in oklab, var(--surface3) 80%, transparent); }
+
+/* ── Dialogue / action / prose beats ── */
+body.ui-modern .md-p { margin: 0 0 0.8em; }
+body.ui-modern .md-beat { position: relative; }
+body.ui-modern .md-beat-speech {
+  padding: 3px 0 3px 14px; margin: 7px 0 11px;
+  border-left: 2px solid color-mix(in oklab, var(--accent) 62%, transparent);
+  font-size: 1.02em; }
+body.ui-modern .msg.user .md-beat-speech { border-left-color: color-mix(in oklab, var(--accent) 75%, transparent); }
+body.ui-modern .md-beat-action { color: var(--text2); font-style: italic; font-size: 0.97em; }
+body.ui-modern .md-say {
+  color: color-mix(in oklab, var(--text) 88%, var(--accent));
+  background: color-mix(in oklab, var(--accent) 8%, transparent);
+  border-radius: 5px; padding: 0 3px;
+  box-decoration-break: clone; -webkit-box-decoration-break: clone; }
+body.ui-modern .md-beat-speech .md-say { background: transparent; padding: 0; color: var(--text); }
+body.ui-modern .msg.user .md-beat-speech .md-say { color: color-mix(in oklab, var(--text) 82%, var(--accent)); }
+body.ui-modern .msg-content .md-h { color: var(--accent2); letter-spacing: 0.06em; }
+body.ui-modern .msg-content .md-quote { border-left-color: color-mix(in oklab, var(--accent) 40%, transparent); }
+body.ui-modern .msg-content code { border-radius: 5px; border-color: transparent; background: var(--surface3); }
+body.ui-modern .msg-content pre { border-radius: 12px; border-color: color-mix(in oklab, var(--border2) 65%, transparent); }
+
+/* ── Composer ── */
+body.ui-modern .input-area { background: color-mix(in oklab, var(--surface) 86%, transparent);
+  backdrop-filter: blur(14px); -webkit-backdrop-filter: blur(14px);
+  border-top: 1px solid color-mix(in oklab, var(--border2) 50%, transparent); padding-bottom: 4px; }
+body.ui-modern .input-statusbar { border-bottom: 1px solid color-mix(in oklab, var(--border) 45%, transparent); padding: 6px 18px 4px; }
+body.ui-modern .fmt-bar { padding: 6px 18px 0; }
+body.ui-modern .fmt-btn { border-radius: 7px; width: 26px; height: 24px; border-color: transparent; }
+body.ui-modern .fmt-btn:hover { background: var(--surface3); border-color: transparent; }
+body.ui-modern .input-main { padding: 8px 18px 12px; gap: 12px; }
+/* The four assist modes are a tall column in legacy; a compact 2x2 grid keeps
+   them beside a modern one-line composer instead of growing up over the
+   formatting bar. */
+body.ui-modern .input-main > div:first-child { display: grid !important; grid-template-columns: 1fr 1fr; gap: 4px !important; }
+body.ui-modern .input-main > div:first-child > button { width: 28px !important; height: 28px !important; border-radius: 8px !important; }
+body.ui-modern .input-main > div:first-child > button > span:last-child { display: none; }
+body.ui-modern .msg-input { border-radius: 15px; padding: 12px 40px 12px 16px; background: var(--surface2);
+  border-color: color-mix(in oklab, var(--border2) 70%, transparent);
+  box-shadow: inset 0 1px 0 rgba(255,255,255,0.03); transition: border-color 0.16s ease, box-shadow 0.16s ease; }
+body.ui-modern .msg-input:focus { border-color: color-mix(in oklab, var(--accent) 55%, transparent);
+  box-shadow: 0 0 0 3px color-mix(in oklab, var(--accent) 14%, transparent); }
+body.ui-modern .input-clear-btn { top: 10px; right: 10px; width: 20px; height: 20px; border-radius: 999px; }
+body.ui-modern .input-clear-btn:hover { background: color-mix(in oklab, var(--danger) 14%, transparent); }
+body.ui-modern .btn-send { width: 46px; height: 46px; border-radius: 15px; border: none;
+  background: linear-gradient(140deg, var(--accent), color-mix(in oklab, var(--accent) 68%, var(--info)));
+  box-shadow: 0 6px 18px color-mix(in oklab, var(--accent) 26%, transparent);
+  transition: transform 0.16s ease, box-shadow 0.16s ease, filter 0.16s ease; }
+body.ui-modern .btn-send:hover:not(:disabled) { transform: translateY(-1px) scale(1.02);
+  box-shadow: 0 10px 26px color-mix(in oklab, var(--accent) 34%, transparent); filter: saturate(1.1); }
+body.ui-modern .btn-send:active:not(:disabled) { transform: scale(0.96); }
+body.ui-modern .image-preview-bar img { border-radius: 12px; }
+body.ui-modern .temp-preset { border-radius: 999px; border-color: transparent; background: transparent; }
+body.ui-modern .temp-preset.active { background: color-mix(in oklab, var(--accent) 16%, transparent); }
+
+/* ── Controls, forms, overlays ── */
+body.ui-modern .btn-primary, body.ui-modern .btn-secondary, body.ui-modern .btn-danger { border-radius: 9px; padding: 8px 16px; }
+body.ui-modern .btn-primary { border-color: transparent;
+  background: linear-gradient(135deg, var(--accent), color-mix(in oklab, var(--accent) 78%, var(--info)));
+  box-shadow: 0 4px 14px color-mix(in oklab, var(--accent) 18%, transparent); }
+body.ui-modern .btn-primary:hover { background: linear-gradient(135deg, var(--accent2), color-mix(in oklab, var(--accent) 70%, var(--info))); border-color: transparent; }
+body.ui-modern .btn-secondary { border-color: color-mix(in oklab, var(--border3) 75%, transparent); }
+body.ui-modern .btn-secondary:hover { background: var(--surface2); border-color: color-mix(in oklab, var(--accent) 35%, var(--border3)); }
+body.ui-modern .btn-sm { border-radius: 7px; }
+body.ui-modern .form-input, body.ui-modern .form-select { border-radius: 9px; padding: 9px 11px; background: var(--surface2); }
+body.ui-modern .form-textarea { border-radius: 11px; padding: 9px 11px; background: var(--surface2); }
+body.ui-modern .form-input:focus, body.ui-modern .form-textarea:focus, body.ui-modern .form-select:focus {
+  outline: none; border-color: color-mix(in oklab, var(--accent) 55%, transparent);
+  box-shadow: 0 0 0 3px color-mix(in oklab, var(--accent) 13%, transparent); }
+body.ui-modern .form-range { height: 4px; border-radius: 999px; }
+body.ui-modern .form-range::-webkit-slider-thumb { border-radius: 999px; box-shadow: 0 0 0 4px color-mix(in oklab, var(--accent) 16%, transparent); }
+body.ui-modern .form-range::-moz-range-thumb { border-radius: 999px; }
+body.ui-modern input[type="checkbox"] { border-radius: 4px; }
+body.ui-modern input[type="checkbox"]:checked::after { border-color: var(--accent3); }
+body.ui-modern .settings-section-title { border-bottom-color: color-mix(in oklab, var(--border2) 50%, transparent); }
+body.ui-modern .modal-overlay { background: rgba(0,0,0,0.62); backdrop-filter: blur(8px); -webkit-backdrop-filter: blur(8px); }
+body.ui-modern .modal { border-radius: 18px; overflow: hidden;
+  border-color: color-mix(in oklab, var(--border3) 65%, transparent);
+  box-shadow: 0 30px 90px rgba(0,0,0,0.55); }
+body.ui-modern .modal-header { padding: 15px 20px; border-bottom-color: color-mix(in oklab, var(--border2) 55%, transparent); }
+body.ui-modern .modal-title { letter-spacing: 0.14em; }
+body.ui-modern .modal-tab { border-radius: 9px 9px 0 0; }
+body.ui-modern .modal-footer { border-top-color: color-mix(in oklab, var(--border2) 55%, transparent); }
+body.ui-modern .cmd-overlay { backdrop-filter: blur(6px); -webkit-backdrop-filter: blur(6px); }
+body.ui-modern .cmd-palette { border-radius: 16px; overflow: hidden; border-color: color-mix(in oklab, var(--border3) 65%, transparent); }
+body.ui-modern .cmd-input { padding: 16px 18px; }
+body.ui-modern .cmd-result { border-radius: 10px; margin: 2px 8px; padding: 9px 12px; }
+body.ui-modern .cmd-icon { border-radius: 9px; }
+body.ui-modern .toast { border-radius: 11px; border-color: color-mix(in oklab, var(--border2) 60%, transparent); }
+body.ui-modern .statusbar { background: transparent; color: var(--text3); font-size: 9px; letter-spacing: 0.06em;
+  border-top: 1px solid color-mix(in oklab, var(--border2) 40%, transparent); }
+body.ui-modern .statusbar-right { color: var(--text3); opacity: 0.8; }
+body.ui-modern .welcome-title { font-size: 30px; letter-spacing: 0.1em;
+  background: linear-gradient(120deg, var(--text), var(--accent));
+  -webkit-background-clip: text; background-clip: text; color: transparent; }
+body.ui-modern .welcome-logo { filter: drop-shadow(0 0 16px color-mix(in oklab, var(--accent) 40%, transparent)); }
+body.ui-modern .welcome-stats { border-radius: 14px; overflow: hidden; border-color: color-mix(in oklab, var(--border2) 55%, transparent); }
+body.ui-modern .stat-item { border-right-color: color-mix(in oklab, var(--border2) 45%, transparent); }
+body.ui-modern .assist-chat-body { border-radius: 14px; }
+body.ui-modern .assist-msg-text { border-radius: 12px; }
+body.ui-modern .assist-tab { border-radius: 9px; }
+body.ui-modern .typing-dot { border-radius: 999px; }
+body.ui-modern .cursor { border-radius: 2px; box-shadow: 0 0 10px var(--accent); }
+body.ui-modern .search-status { letter-spacing: 0.02em; }
+body.ui-modern ::-webkit-scrollbar { width: 8px; height: 8px; }
+body.ui-modern ::-webkit-scrollbar-thumb { border-radius: 999px; background: color-mix(in oklab, var(--border3) 85%, transparent); }
+
+/* Phones keep the modern look but with tighter spacing */
+@media (max-width: 720px) {
+  body.ui-modern .messages-container { padding: 14px 12px 8px; }
+  body.ui-modern .msg { gap: 9px; }
+  body.ui-modern .msg-body { padding: 9px 12px 7px; border-radius: 14px; }
+  body.ui-modern .msg.grouped .msg-body { padding: 1px 12px 3px; }
+  body.ui-modern .chat-header { height: 54px; padding: 0 12px; }
+  body.ui-modern .input-main { padding: 8px 12px 12px; }
+  body.ui-modern .fmt-bar { padding: 6px 12px 0; }
+  body.ui-modern .input-statusbar { padding: 6px 12px 4px; }
+  body.ui-modern .btn-send { width: 44px; height: 44px; border-radius: 14px; }
+  body.ui-modern .modal { border-radius: 0; }
+  body.ui-modern .cmd-palette { border-radius: 0; }
+}
+
+/* ════════════════════════════════════════════════
    MOBILE / PHONE SUPPORT
    ════════════════════════════════════════════════ */
 @media (max-width: 720px) {

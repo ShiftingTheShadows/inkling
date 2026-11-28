@@ -599,7 +599,9 @@ const S = {
       searchMaxResults: 5,
       tavilyKey: '',
       braveKey: '',
-      uiPolish: true, // subtle rounded corners + motion; false = legacy square look
+      uiStyle: 'modern', // 'modern' (new look) | 'legacy' (the original square interface)
+      chatSegments: true, // modern chat: quoted speech and *actions* read apart from prose
+      uiPolish: true, // legacy: subtle rounded corners + motion; false = the old square look
       ...saved,
       // One saved profile per external provider, so switching OpenRouter →
       // Ollama → back no longer makes you retype URL, key and model. The flat
@@ -677,6 +679,8 @@ const CHANGELOG = [
     version: '2026-11-28',
     date: 'Nov 28, 2026',
     items: [
+      'New: a revamped interface, on by default. Softer surfaces, a glass top bar and composer, message cards with rounded avatars, and gentle entrances everywhere — and chat replies now read as a scene: quoted dialogue sits in its own beat with an accent rail, while *actions* and narration step back so you can tell who is speaking at a glance. Settings → Interface → UI STYLE switches back to the original square interface at any time (and the Win98 theme always uses it).',
+      'New: a “Split dialogue, actions and prose in chat” switch in Settings → Interface, for the new UI only, if you would rather keep one flat column of text.',
       'New: the character AI assist can be stopped — STOP (or Esc) ends a design-chat reply or a field generation and keeps whatever had already streamed, instead of making you wait it out.',
       'New: edit your own messages in the character design chat, then SAVE in place or SAVE & RETRY to drop the replies that answered the old wording and ask again. Assistant replies gain RETRY, COPY and delete, and the conversation now survives closing the panel — a chat started on an unsaved character moves onto it when you save.',
       'New: a real reference picker for the AI character assist — search your library by name, tag or description, see avatars, and keep up to six characters as style references instead of scanning a wall of chips. The reference image box also takes a dropped or pasted image.',
@@ -1168,9 +1172,61 @@ function renderMarkdown(text) {
   return __mdBlocks(text.split('\n'));
 }
 
+// ── Modern chat beats ────────────────────────────────────────────
+// A roleplay reply is three things — quoted speech, *actions*, and plain
+// prose — and they read better apart. This only runs for chat messages
+// (renderChatMarkdown), so every other markdown consumer is untouched.
+function __splitSpeech(text) {
+  const out = [];
+  let buf = '', i = 0;
+  while (i < text.length) {
+    const ch = text[i];
+    if (ch === '"' || ch === '“' || ch === '«') {
+      const closer = ch === '“' ? '”' : ch === '«' ? '»' : '"';
+      const end = text.indexOf(closer, i + 1);
+      // An unclosed quote (mid-stream) stays prose rather than flickering.
+      if (end > i + 1) {
+        if (buf) out.push({ kind: 'prose', text: buf });
+        out.push({ kind: 'say', text: text.slice(i + 1, end) });
+        buf = ''; i = end + 1; continue;
+      }
+    }
+    buf += ch; i++;
+  }
+  if (buf) out.push({ kind: 'prose', text: buf });
+  return out;
+}
+
+function __mdBeat(raw) {
+  const text = String(raw);
+  const trimmed = text.trim();
+  const inline = s => __mdInline(__escHtml(s)).replace(/\n/g, '<br>');
+
+  // A paragraph that is nothing but an action pose.
+  if (/^\*[^*\n]+\*$/.test(trimmed) || /^_[^_\n]+_$/.test(trimmed)) {
+    return `<p class="md-p md-beat md-beat-action">${inline(trimmed)}</p>`;
+  }
+
+  const parts = __splitSpeech(text);
+  if (!parts.some(p => p.kind === 'say')) return null;
+
+  const html = parts.map(p => p.kind === 'say'
+    ? `<span class="md-say">“${inline(p.text)}”</span>`
+    : inline(p.text)).join('');
+  // All dialogue gets the full speech beat; a line mixing narration and speech
+  // stays an ordinary paragraph with just the spoken parts marked.
+  const speechOnly = parts.every(p => p.kind === 'say' || !p.text.trim() || /^[\s.,;:!?—–-]+$/.test(p.text));
+  return `<p class="md-p md-beat${speechOnly ? ' md-beat-speech' : ' md-beat-mixed'}">${html}</p>`;
+}
+
+function renderChatMarkdown(text) {
+  if (!text) return '';
+  return __mdBlocks(String(text).split('\n'), { chat: true });
+}
+
 // Split out from renderMarkdown so an alignment fence can recurse and keep
 // every other block type working inside it.
-function __mdBlocks(lines) {
+function __mdBlocks(lines, opts) {
   const blocks = [];
   let i = 0;
 
@@ -1203,7 +1259,7 @@ function __mdBlocks(lines) {
         inner.push(lines[i]);
         i++;
       }
-      blocks.push(`<div class="md-align" style="text-align:${al[1].toLowerCase()}">${__mdBlocks(inner)}</div>`);
+      blocks.push(`<div class="md-align" style="text-align:${al[1].toLowerCase()}">${__mdBlocks(inner, opts)}</div>`);
       continue;
     }
 
@@ -1265,7 +1321,13 @@ function __mdBlocks(lines) {
       !/^[-*+]\s+/.test(lines[i]) && !/^\d+\.\s+/.test(lines[i]) &&
       !__MD_ALIGN_OPEN.test(lines[i].trim()) && !__MD_ALIGN_CLOSE.test(lines[i].trim())
     ) { para.push(lines[i]); i++; }
-    blocks.push(`<p class="md-p">${__mdInline(__escHtml(para.join('\n'))).replace(/\n/g, '<br>')}</p>`);
+    const paraText = para.join('\n');
+    // Structure (lists, code, headings, quotes, fences) keeps the ordinary
+    // renderer; only plain prose paragraphs are split into chat beats.
+    const beat = opts?.chat && !/^\s*(?:```|#{1,6}\s|>\s?|[-*+]\s|\d+\.\s|:::|-\s*$)/m.test(paraText)
+      ? __mdBeat(paraText)
+      : null;
+    blocks.push(beat || `<p class="md-p">${__mdInline(__escHtml(paraText)).replace(/\n/g, '<br>')}</p>`);
   }
 
   // Joined bare: every block carries its own spacing now. The old '<br>' glue
@@ -3212,7 +3274,7 @@ function groupContinueSpeaker(members, lastMsg) {
 
 Object.assign(window, {
   AppCtx, S, genId, estimateTokens, compressImage, uploadImage, CHANGELOG,
-  formatTime, formatDate, renderMarkdown,
+  formatTime, formatDate, renderMarkdown, renderChatMarkdown,
   charBg, charFg, buildSystemPrompt, substituteMacros, callAI, avatarPx,
   summarizeMessages, GistSync, RailwaySync, testProvider, providerProfile, generationExtras,
   shouldAutoSummarize, utilitySettings, assistReviewNext, assistReviewText, assistReviewCycle,
