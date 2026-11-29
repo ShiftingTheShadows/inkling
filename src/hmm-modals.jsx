@@ -4,7 +4,8 @@ const { AppCtx, S, genId, charBg, charFg, GistSync, RailwaySync, SyncCrypto, nor
   validateTextboxFont, isMonospaceMetrics, applyTextboxFont, textboxFontMetrics, TEXTBOX_FONT_MAX_BYTES,
   callAI, compressImage, uploadImage, CHANGELOG, testProvider,
   assistFeedbackAdd, assistFeedbackBlock, classifyAIError, auditCardPrompt, normalizeAuditFindings,
-  partialJsonFields, utilitySettings, AssistDiffView, shortcutGroups, paletteMatches } = window;
+  partialJsonFields, utilitySettings, AssistDiffView, shortcutGroups, paletteMatches,
+  avatarCropZoom, avatarCropClamp, avatarCropCentered, AVATAR_CROP_MIN_ZOOM, AVATAR_CROP_MAX_ZOOM } = window;
 // ASSIST-EDITS region: the tolerant edit-block reader and the greeting merge.
 const { parseAssistEdits, stripAssistEditStream, mergeGreetings, dedupeGreetings, ASSIST_EDIT_LABELS } = window;
 // AI-TRACE region: reasoning deltas and search activity, read the same way for
@@ -2361,33 +2362,73 @@ function AvatarCropModal({ src, onCancel, onConfirm }) {
   const [zoom, setZoom] = useState(1);
   const [pos, setPos] = useState({ x: 0, y: 0 });
   const dragRef = useRef(null);
+  // G15: a phone crops with two fingers, so every pointer is tracked and a
+  // second one turns the gesture into a pinch around its own midpoint.
+  const pointersRef = useRef(new Map());
+  const pinchRef = useRef(null);
 
   const baseScale = Math.max(AVATAR_CROP_VIEWPORT / natural.w, AVATAR_CROP_VIEWPORT / natural.h);
   const scale = baseScale * zoom;
   const scaledW = natural.w * scale, scaledH = natural.h * scale;
-  const clamp = (x, y) => ({
-    x: Math.min(0, Math.max(AVATAR_CROP_VIEWPORT - scaledW, x)),
-    y: Math.min(0, Math.max(AVATAR_CROP_VIEWPORT - scaledH, y)),
-  });
+  const clamp = (x, y, w = scaledW, h = scaledH) => avatarCropClamp(x, y, w, h, AVATAR_CROP_VIEWPORT);
 
   const onImgLoad = e => {
     const w = e.target.naturalWidth, h = e.target.naturalHeight;
     setNatural({ w, h });
     const s = Math.max(AVATAR_CROP_VIEWPORT / w, AVATAR_CROP_VIEWPORT / h);
-    setPos({ x: (AVATAR_CROP_VIEWPORT - w * s) / 2, y: (AVATAR_CROP_VIEWPORT - h * s) / 2 });
+    setPos(avatarCropCentered(w, h, s, 1, AVATAR_CROP_VIEWPORT));
+    setZoom(1);
     setReady(true);
   };
 
+  const resetCrop = () => {
+    if (!ready) return;
+    setZoom(1);
+    setPos(avatarCropCentered(natural.w, natural.h, baseScale, 1, AVATAR_CROP_VIEWPORT));
+  };
+
   const onPointerDown = e => {
+    e.currentTarget.setPointerCapture?.(e.pointerId);
+    pointersRef.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    if (pointersRef.current.size === 2) {
+      const [a, b] = [...pointersRef.current.values()];
+      const box = e.currentTarget.getBoundingClientRect();
+      pinchRef.current = {
+        dist: Math.hypot(a.x - b.x, a.y - b.y) || 1,
+        zoom, pos,
+        cx: (a.x + b.x) / 2 - box.left,
+        cy: (a.y + b.y) / 2 - box.top,
+      };
+      dragRef.current = null;
+      return;
+    }
     dragRef.current = { startX: e.clientX, startY: e.clientY, origX: pos.x, origY: pos.y };
-    e.currentTarget.setPointerCapture(e.pointerId);
   };
   const onPointerMove = e => {
+    if (pointersRef.current.has(e.pointerId)) pointersRef.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    if (pinchRef.current && pointersRef.current.size >= 2) {
+      const [a, b] = [...pointersRef.current.values()];
+      const dist = Math.hypot(a.x - b.x, a.y - b.y) || 1;
+      const p = pinchRef.current;
+      const z = avatarCropZoom(p.zoom, p.dist, dist);
+      const ratio = (baseScale * z) / (baseScale * p.zoom);
+      setZoom(z);
+      setPos(clamp(
+        p.cx - (p.cx - p.pos.x) * ratio,
+        p.cy - (p.cy - p.pos.y) * ratio,
+        natural.w * baseScale * z, natural.h * baseScale * z,
+      ));
+      return;
+    }
     if (!dragRef.current) return;
     const dx = e.clientX - dragRef.current.startX, dy = e.clientY - dragRef.current.startY;
     setPos(clamp(dragRef.current.origX + dx, dragRef.current.origY + dy));
   };
-  const onPointerUp = () => { dragRef.current = null; };
+  const onPointerUp = e => {
+    pointersRef.current.delete(e.pointerId);
+    if (pointersRef.current.size < 2) pinchRef.current = null;
+    if (pointersRef.current.size === 0) dragRef.current = null;
+  };
 
   const onZoom = e => {
     const z = Number(e.target.value);
@@ -2397,7 +2438,7 @@ function AvatarCropModal({ src, onCancel, onConfirm }) {
     const nx = cx - (cx - pos.x) * (newScale / oldScale);
     const ny = cy - (cy - pos.y) * (newScale / oldScale);
     setZoom(z);
-    setPos({ x: nx, y: ny });
+    setPos(clamp(nx, ny, natural.w * newScale, natural.h * newScale));
   };
 
   const confirm = () => {
@@ -2421,6 +2462,8 @@ function AvatarCropModal({ src, onCancel, onConfirm }) {
           <div
             style={{ width: AVATAR_CROP_VIEWPORT, height: AVATAR_CROP_VIEWPORT, overflow: 'hidden', position: 'relative', background: 'var(--surface3)', border: '1px solid var(--border2)', cursor: dragRef.current ? 'grabbing' : 'grab', touchAction: 'none' }}
             onPointerDown={onPointerDown} onPointerMove={onPointerMove} onPointerUp={onPointerUp} onPointerLeave={onPointerUp}
+            onPointerCancel={onPointerUp} onDoubleClick={resetCrop}
+            title="Drag to reposition · pinch or slide to zoom · double-click to reset"
           >
             <img
               ref={imgRef} src={src} onLoad={onImgLoad} alt="Crop preview" draggable={false}
@@ -2429,9 +2472,10 @@ function AvatarCropModal({ src, onCancel, onConfirm }) {
           </div>
           <div style={{ width: '100%', display: 'flex', alignItems: 'center', gap: 10 }}>
             <span style={{ fontSize: 9, color: 'var(--text3)', letterSpacing: '0.1em' }}>ZOOM</span>
-            <input type="range" className="form-range" min={1} max={3} step={0.01} value={zoom} onChange={onZoom} style={{ flex: 1 }} />
+            <input type="range" className="form-range" min={AVATAR_CROP_MIN_ZOOM} max={AVATAR_CROP_MAX_ZOOM} step={0.01} value={zoom} onChange={onZoom} style={{ flex: 1 }} />
+            <button type="button" className="btn-secondary btn-sm" onClick={resetCrop} title="Centre the photo at its original size">RESET</button>
           </div>
-          <div className="form-hint" style={{ textAlign: 'center', margin: 0 }}>Drag to reposition, slide to zoom</div>
+          <div className="form-hint" style={{ textAlign: 'center', margin: 0 }}>Drag to reposition · pinch or slide to zoom · double-click to reset</div>
         </div>
         <div className="modal-footer">
           <button className="btn-secondary" onClick={onCancel}>CANCEL</button>
@@ -2460,6 +2504,10 @@ function CharEditorModal({ editId, onClose }) {
     ...(existing ? { ...existing, tags: (existing.tags || []).join(', '), alternateGreetings: existing.alternateGreetings || [] } : {}),
   });
   const [avatarPreview, setAvatarPreview] = useState(existing?.avatar || '');
+  // G15: a dead avatar URL (a deleted upload, an expired link) should leave the
+  // editor showing initials rather than a broken-image glyph.
+  const [avatarBroken, setAvatarBroken] = useState(false);
+  useEffect(() => { setAvatarBroken(false); }, [avatarPreview]);
   const [cropSrc, setCropSrc] = useState(null);
   const set = (k, v) => setForm(f => ({ ...f, [k]: v }));
 
@@ -2795,8 +2843,8 @@ function CharEditorModal({ editId, onClose }) {
           {tab === 'avatar' && (
             <div style={{ display: 'flex', gap: 24, alignItems: 'flex-start' }}>
               <div>
-                {avatarPreview && !avatarPreview.startsWith('/assets/') ? (
-                  <img src={avatarPreview} alt="Avatar" style={{ width: 160, height: 160, objectFit: 'cover', border: '1px solid var(--border2)', display: 'block' }} />
+                {avatarPreview && !avatarPreview.startsWith('/assets/') && !avatarBroken ? (
+                  <img src={avatarPreview} alt="Avatar" onError={() => setAvatarBroken(true)} style={{ width: 160, height: 160, objectFit: 'cover', border: '1px solid var(--border2)', display: 'block' }} />
                 ) : (
                   <div style={{ width: 160, height: 160, background: charBg(form.name || 'X'), color: charFg(form.name || 'X'), display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: 52, fontWeight: 700, border: '1px solid var(--border2)', fontFamily: 'var(--font)' }}>
                     {(form.name || '?').slice(0, 2).toUpperCase()}

@@ -708,6 +708,7 @@ const CHANGELOG = [
     version: '2026-11-29',
     date: 'Nov 29, 2026',
     items: [
+      'New: avatar cropping now works with two fingers — pinch to zoom around the point you pinch, double-click or RESET to start over — and a character whose avatar image no longer loads shows its initials instead of a broken image.',
       'New: a phone layout pass. The app respects the notch and home indicator, keeps the composer above the on-screen keyboard, and the AI assist panel is now a bottom sheet at the foot of the transcript instead of a drawer that covered the composer.',
       'New: Settings search now reads placeholders and examples, so “sk-” finds the API key and “danger” jumps to Clear All Data. It reports how many sections matched (or that nothing did), scrolls the first match into view, and Escape clears the filter instead of closing the dialog.',
       'New: a character can carry its own voice. Assist Style / Voice in the character editor (Advanced) overrides the shared Style Guidelines for the replies and assist runs in its own chats, and the assist panel marks it VOICE: CARD so it is clear which rules are in force.',
@@ -3641,6 +3642,36 @@ function assistReviewNext(prev, { mode = '', direction = '', length = 'medium', 
   };
 }
 
+/* AVATAR-CROP-START */
+// G15: the crop box clamps zoom so a pinch can never shrink the photo past
+// fitting the frame (which would bare the background) or blow it up forever.
+const AVATAR_CROP_MIN_ZOOM = 1;
+const AVATAR_CROP_MAX_ZOOM = 3;
+
+function avatarCropZoom(startZoom, fromDist, toDist) {
+  const from = Number(fromDist) > 0 ? Number(fromDist) : 1;
+  const to = Number(toDist) > 0 ? Number(toDist) : from;
+  const start = Number.isFinite(Number(startZoom)) ? Number(startZoom) : 1;
+  const next = start * (to / from);
+  return Math.min(AVATAR_CROP_MAX_ZOOM, Math.max(AVATAR_CROP_MIN_ZOOM, next));
+}
+
+// Keeps the dragged image from ever leaving a gap inside the square frame.
+function avatarCropClamp(x, y, scaledW, scaledH, viewport) {
+  const minX = viewport - scaledW, minY = viewport - scaledH;
+  return {
+    x: Math.min(0, Math.max(minX, Number(x) || 0)),
+    y: Math.min(0, Math.max(minY, Number(y) || 0)),
+  };
+}
+
+// The offset that recentres the image at a given zoom.
+function avatarCropCentered(naturalW, naturalH, baseScale, zoom, viewport) {
+  const w = naturalW * baseScale * zoom, h = naturalH * baseScale * zoom;
+  return { x: (viewport - w) / 2, y: (viewport - h) / 2 };
+}
+/* AVATAR-CROP-END */
+
 /* ASSIST-STYLE-START */
 // G8: a character can carry its own voice, which wins over the global style
 // guidelines. Everything that builds prose (replies, assists) resolves the
@@ -4861,6 +4892,7 @@ Object.assign(window, {
   assistSelectionIn, assistMessageTarget, assistTargetSplice,
   groupContinueSpeaker,
   assistStyleFor, assistPrefsNormalize, assistPrefsPatch,
+  avatarCropZoom, avatarCropClamp, avatarCropCentered, AVATAR_CROP_MIN_ZOOM, AVATAR_CROP_MAX_ZOOM,
   assistFeedbackAdd, assistFeedbackBlock, AUDIT_FIELDS, auditCardPrompt, normalizeAuditFindings,
   auditDriftPrompt, normalizeDriftFindings, DISTILL_FIELDS, distillChatPrompt, normalizeDistilledFields,
   FRAGMENT_TONES, fragmentToneHint, fragmentPrompt, fragmentSplice,

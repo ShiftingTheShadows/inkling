@@ -9,7 +9,7 @@ Effort tags: **S** ≈ under an hour, **M** ≈ an afternoon, **L** ≈ a day or
 > **Status:** D24, D27, A3, F35, D25, A4, A1, A2, A5, A6, A7, B9, B10, B11, B12,
 > A8, B13, B14, B15, B16, B17, B18, C19, C20, C21, C22, C23, D26, D28, D29, D30, E31, E32, E33, E34,
 > F36, F37, F38, F39, F40, F41, F42, F43 and F44 are implemented; batch G below is the
-> follow-up pass, where G1–G9 and G12–G19 are implemented and G10, G11 and G15
+> follow-up pass, where G1–G9 and G12–G19 are implemented and G10 and G11
 > are open — see
 > [plans/2026-11-17-data-safety-three.md](superpowers/plans/2026-11-17-data-safety-three.md).
 > D29's three product decisions were answered before it was built; the chosen paths are
@@ -414,8 +414,16 @@ user had typed.
   `.app` 0–844 with the topbar inside it, the composer 701–799, and the sheet 111–531 inside
   `.chat-body` (111–558) with the input area starting at 558 — no overlap; the phone drawer sat
   at 52..(viewport−22) and Settings rendered full-screen with a scrollable body. *(M)*
-- **G15.** **Avatar crop and fallback.** Pan/zoom crop on upload and an initials fallback
-  when an image fails to load. *(S)*
+- **G15 — done.** **Avatar crop and fallback.** Both halves existed from the avatar-size work
+  (a drag-and-slide crop on upload, and initials in the sidebar, the chat header, the persona list
+  and the assist reference chips), so this pass closed the gaps a phone and a dead URL open. The
+  crop box now tracks every pointer: a second finger starts a **pinch** that zooms between 1× and
+  3× around the pinch midpoint (a cancelled gesture is dropped, and a finished pinch never leaves
+  a drag behind), a **RESET** button and a double-click put the photo back to centred and fitted,
+  and the clamp/centring/zoom maths moved into `/* AVATAR-CROP-* */` in `hmm-utils.jsx` so it is
+  tested rather than inline. The character editor preview now catches an image that fails to load
+  (a deleted upload, an expired link) and shows the character's initials, resetting when a new URL
+  is typed. Pinned by `test/avatar-crop.test.js` (30 assertions). *(S)*
 - **G17 — done.** **Per-chat facts ledger.** A short list of things the story must keep true,
   reached from the chat header menu (Facts & Continuity, with a count). Facts are scoped to one
   chat under `hmm_facts_<chatId>` and written through `S.facts`/`S.saveFacts`, deliberately
@@ -483,6 +491,5 @@ user had typed.
 Everything marked done above is shipped; this list is only the open items, in the order they
 should be tackled.
 
-1. **G15** — avatar crop and fallback (S)
-2. **G10** — field-scoped character generation (M)
-3. **G11** — virtualized transcript (L)
+1. **G10** — field-scoped character generation (M)
+2. **G11** — virtualized transcript (L)
