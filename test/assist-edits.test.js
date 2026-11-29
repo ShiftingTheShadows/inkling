@@ -152,6 +152,10 @@ const prose = 'Here is a first message that leads with the storm rather than the
   ok('a proposal can be edited before applying', /APPLY EDITED/.test(modals) && /setEditProp\(\{ index: i, field: k/.test(modals));
   ok('an unreadable block says so', /edit block I could not read/.test(modals));
   ok('the draft editor is styled', /\.assist-edit-draft \{/.test(css));
+  // Quick Generate's two entry points dedupe through the same helper, so a
+  // repeated greeting cannot land in the preview or the draft.
+  ok('generated greetings are deduped', (modals.match(/dedupeGreetings\(parsed\[f\]\)/g) || []).length >= 2);
+  ok('the preview replaces the field rather than appending', /setForm\(f => \(\{ \.\.\.f, \.\.\.preview \}\)\)/.test(modals));
 }
 
 done();

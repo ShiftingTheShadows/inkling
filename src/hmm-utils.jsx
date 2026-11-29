@@ -695,6 +695,8 @@ const CHANGELOG = [
     version: '2026-11-29',
     date: 'Nov 29, 2026',
     items: [
+      'New: the character assist shows its thinking. While Quick Generate or a chat reply runs, a trace opens under it with the model\'s own reasoning as it streams and a live timer; when it finishes it collapses to “thought for 4s” so you can read why it chose that opening. Providers expose this differently and none of them do it unasked — Claude is asked for extended thinking (and asked again without it if the model refuses), while DeepSeek/OpenRouter-style reasoning is displayed whenever the model sends it. Models that share nothing say so instead of pretending.',
+      'New: the assist shows its web searches. The trace names each query and links every source it read, live and afterwards, in Quick Generate as well as chat — and the 🌐 WEB toggle is now remembered instead of lasting one panel session. A failed search says so instead of disappearing.',
       'Fixed: proposed character fields from the assist no longer vanish because of a fence. The reader accepts ```edit, ```json, a bare ```, no fence at all, and a block cut off by the token limit — plus snake_case keys, smart quotes, trailing commas and a list where a string was asked for. If a block truly cannot be read, the reply hides it and says so instead of silently applying nothing.',
       'Fixed: alternate greetings are merged, not appended. Applying a proposal twice, or applying one that repeats a greeting you already have, adds only what is new ("1 added · 1 already there"), and an alt-greetings proposal gains a REPLACE button to swap the list instead.',
       'New: edit a proposed field before it lands — ✎ EDIT on any proposal opens its text to correct, then APPLY EDITED writes your wording instead of the model\'s.',
@@ -1891,6 +1893,11 @@ async function callAI(messages, char, settings, onChunk, opts = {}) {
   const sState = { queries: [], sources: [], error: null };
   const emitSearch = (active, doing = '') =>
     opts.onSearch?.({ active, doing, error: sState.error, queries: [...sState.queries], sources: [...sState.sources] });
+  // Visible thinking: every provider exposes its reasoning differently, so the
+  // trace is accumulated here and handed to the caller already cumulative.
+  const onThinking = typeof opts.onThinking === 'function' ? opts.onThinking : null;
+  let thinkingText = '';
+  const emitThinking = () => { if (onThinking && thinkingText.trim()) onThinking(thinkingText); };
 
   // Build clean API messages — preserve images (vision), handle narrator
   const apiMsgs = messages
@@ -2058,6 +2065,8 @@ async function callAI(messages, char, settings, onChunk, opts = {}) {
                   const u = parseOpenAIUsage(chunk.usage);
                   if (u) usage = u;
                   const delta = chunk.choices?.[0]?.delta;
+                  const reasoning = reasoningFromOpenAIChunk(chunk);
+                  if (reasoning) { thinkingText += reasoning; emitThinking(); }
                   if (delta?.content) { text += delta.content; shown = prefix + text; onChunk(shown, false, usage); }
                   takeAnnotations(delta?.annotations);
                   for (const tc of delta?.tool_calls || []) {
@@ -2077,6 +2086,8 @@ async function callAI(messages, char, settings, onChunk, opts = {}) {
           const j = await resp.json();
           usage = parseOpenAIUsage(j.usage) || usage;
           const msg = j.choices?.[0]?.message;
+          const reasoning = reasoningFromOpenAIChunk(j);
+          if (reasoning) { thinkingText += reasoning; emitThinking(); }
           text = msg?.content || '';
           takeAnnotations(msg?.annotations);
           (msg?.tool_calls || []).forEach(tc => calls.push({ id: tc.id, name: tc.function?.name || '', raw: tc.function?.arguments || '' }));
@@ -2133,30 +2144,53 @@ async function callAI(messages, char, settings, onChunk, opts = {}) {
       // the character's greeting (assistant), so prepend a neutral user turn
       if (anthMsgs[0]?.role === 'assistant') anthMsgs.unshift({ role: 'user', content: '[Begin roleplay]' });
 
-      const resp = await fetchRetry('/api/anthropic', {
+      const baseOut = structured ? Math.max(4096, resolvedSettings.maxTokens || 1024) : (resolvedSettings.maxTokens || 1024);
+      // Thinking tokens come out of the same budget as the answer. A structured
+      // call keeps its full JSON room on top of the reasoning budget, so a
+      // multi-field generation cannot truncate halfway through the object.
+      const maxOut = structured && opts.thinking ? Math.max(baseOut, 4096 + 2048) : baseOut;
+      // Ask for extended thinking only when the caller wants the trace AND the
+      // token budget can afford it (thinking needs >= 1024 tokens of its own).
+      let thinkBudget = opts.thinking ? thinkingBudget(maxOut) : 0;
+      let thinkReportedEmpty = false;
+      const anthropicBody = () => ({
+        apiKey: resolvedSettings.apiKey,
+        model: resolvedSettings.model || 'claude-haiku-4-5',
+        // Cacheable block: system prompt + lorebook are re-sent every turn,
+        // so marking the prefix cuts cost and latency on long roleplays.
+        system: [{
+          type: 'text',
+          text: searchOn ? `${system}\n\n${WebSearch.note(searchRoleplay, true)}` : system,
+          cache_control: { type: 'ephemeral' },
+        }],
+        messages: anthMsgs,
+        // Thinking cannot be combined with sampling parameters.
+        ...(thinkBudget
+          ? { thinking: { type: 'enabled', budget_tokens: thinkBudget } }
+          : { topP: resolvedSettings.topP, topK: resolvedSettings.topK, temperature: resolvedSettings.temperature }),
+        stopSequences: generationExtras(resolvedSettings).stop,
+        maxTokens: maxOut,
+        stream: !!onChunk,
+        webSearch: searchOn ? { maxUses: WebSearch.maxUses(resolvedSettings) } : undefined,
+      });
+      let resp = await fetchRetry('/api/anthropic', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         signal: opts.signal,
-        body: JSON.stringify({
-          apiKey: resolvedSettings.apiKey,
-          model: resolvedSettings.model || 'claude-haiku-4-5',
-          // Cacheable block: system prompt + lorebook are re-sent every turn,
-          // so marking the prefix cuts cost and latency on long roleplays.
-          system: [{
-            type: 'text',
-            text: searchOn ? `${system}\n\n${WebSearch.note(searchRoleplay, true)}` : system,
-            cache_control: { type: 'ephemeral' },
-          }],
-          messages: anthMsgs,
-          topP: resolvedSettings.topP,
-          topK: resolvedSettings.topK,
-          stopSequences: generationExtras(resolvedSettings).stop,
-          maxTokens: structured ? Math.max(4096, resolvedSettings.maxTokens || 1024) : (resolvedSettings.maxTokens || 1024),
-          temperature: resolvedSettings.temperature,
-          stream: !!onChunk,
-          webSearch: searchOn ? { maxUses: WebSearch.maxUses(resolvedSettings) } : undefined,
-        }),
+        body: JSON.stringify(anthropicBody()),
       });
+      // A model that does not accept thinking rejects the whole request — ask
+      // again without it rather than losing the turn.
+      if (!resp.ok && thinkBudget && resp.status >= 400 && resp.status < 500) {
+        thinkBudget = 0;
+        onThinking?.('', { unsupported: true });
+        resp = await fetchRetry('/api/anthropic', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          signal: opts.signal,
+          body: JSON.stringify(anthropicBody()),
+        });
+      }
 
       if (resp.ok) {
         if (onChunk) {
@@ -2195,6 +2229,14 @@ async function callAI(messages, char, settings, onChunk, opts = {}) {
                     partial += j.delta.text;
                     onChunk(partial, false, usage);
                   }
+                  const reasoning = reasoningFromAnthropicEvent(j);
+                  if (reasoning) { thinkingText += reasoning; emitThinking(); }
+                  if (j.type === 'content_block_stop' && thinkBudget && !thinkingText && !thinkReportedEmpty) {
+                    // The block closed with nothing in it — this model is not
+                    // sharing its reasoning, so say so instead of spinning.
+                    thinkReportedEmpty = true;
+                    onThinking?.('', { unsupported: true });
+                  }
                 } catch {}
               }
             }
@@ -2214,6 +2256,8 @@ async function callAI(messages, char, settings, onChunk, opts = {}) {
         if (searchOn) emitSearch(false);
         usage = parseAnthropicUsage(j.usage) || usage;
         result = (j.content || []).filter(b => b.type === 'text').map(b => b.text).join('\n\n');
+        const nonStreamThink = (j.content || []).filter(b => b.type === 'thinking').map(b => b.thinking || '').join('');
+        if (nonStreamThink) { thinkingText += nonStreamThink; emitThinking(); }
         if (j.stop_reason === 'refusal' && !result) {
           result = '*The model declined this request (safety refusal). Try rephrasing, or switch provider in Settings.*';
         }
@@ -4229,6 +4273,69 @@ function stripAssistEditStream(text) {
 }
 /* ASSIST-EDITS-END */
 
+/* AI-TRACE-START */
+// Visible thinking and search activity for the character assist.
+//
+// Providers expose reasoning in different shapes, and none of them do it by
+// default unless asked:
+//  - Anthropic streams a `thinking` content block, then `thinking_delta`
+//    events carrying `delta.thinking`, then a signature. It is only sent when
+//    the request asks for `thinking: { type: 'enabled', budget_tokens }`, and
+//    thinking cannot be combined with temperature / top_p / top_k.
+//  - OpenAI-compatible reasoning models (DeepSeek and friends) put the trace in
+//    `delta.reasoning_content`; OpenRouter relays it as `delta.reasoning`.
+// These helpers read every shape so the panel can show the model think, and
+// decide a budget the request can actually afford.
+function reasoningFromOpenAIChunk(chunk) {
+  const d = chunk?.choices?.[0]?.delta || chunk?.choices?.[0]?.message || {};
+  return ['reasoning_content', 'reasoning', 'thinking']
+    .map(k => d?.[k])
+    .filter(v => typeof v === 'string' && v)
+    .join('');
+}
+
+function reasoningFromAnthropicEvent(evt) {
+  if (!evt) return '';
+  if (evt.type === 'content_block_delta' && evt.delta?.type === 'thinking_delta') return String(evt.delta.thinking || '');
+  if (evt.type === 'content_block_start' && evt.content_block?.type === 'thinking') return String(evt.content_block.thinking || '');
+  return '';
+}
+
+// A budget the request can pay for: at least 1024 (Anthropic's minimum) and
+// always leaving room under max_tokens for the actual answer. 0 means "this
+// call cannot afford thinking, do not ask for it".
+function thinkingBudget(maxTokens) {
+  const room = (Number(maxTokens) || 0) - 1024;
+  if (room < 1024) return 0;
+  return Math.min(2048, Math.floor(room / 512) * 512);
+}
+
+function thinkingLabel(ms) {
+  const s = Math.max(0, Math.round((Number(ms) || 0) / 1000));
+  if (!s) return 'thought for a moment';
+  if (s < 60) return `thought for ${s}s`;
+  const m = Math.floor(s / 60);
+  const r = s % 60;
+  return `thought for ${m}m${r ? ` ${r}s` : ''}`;
+}
+
+// One shape for the search activity the panel renders, whoever reported it.
+function normalizeSearchEvent(ev) {
+  return {
+    active: !!ev?.active,
+    doing: String(ev?.doing || ''),
+    error: ev?.error ? String(ev.error) : '',
+    queries: Array.isArray(ev?.queries) ? ev.queries.map(String).filter(Boolean) : [],
+    sources: Array.isArray(ev?.sources)
+      ? ev.sources.filter(s => s && s.url).map(s => ({ title: String(s.title || s.url), url: String(s.url) }))
+      : [],
+  };
+}
+
+function searchEventEmpty() { return normalizeSearchEvent(null); }
+function searchEventHasData(ev) { return !!(ev && (ev.active || ev.error || ev.queries.length || ev.sources.length)); }
+/* AI-TRACE-END */
+
 /* AI-ERRORS-START */
 // F9 — one generic toast for a missing key, a 401 and a 429 tells the user
 // nothing about what to do next. Classify the failure once and say it plainly.
@@ -4303,6 +4410,8 @@ Object.assign(window, {
   summaryFold, summaryUndo, summaryUndoable, summaryUndoCount,
   parseAssistEdits, stripAssistEditStream, assistFieldKey, assistEditsFromObject,
   dedupeGreetings, mergeGreetings, ASSIST_EDIT_LABELS,
+  reasoningFromOpenAIChunk, reasoningFromAnthropicEvent, thinkingBudget, thinkingLabel,
+  normalizeSearchEvent, searchEventEmpty, searchEventHasData,
   assistSelectionIn, assistMessageTarget, assistTargetSplice,
   groupContinueSpeaker,
   assistFeedbackAdd, assistFeedbackBlock, AUDIT_FIELDS, auditCardPrompt, normalizeAuditFindings,

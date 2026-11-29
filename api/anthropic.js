@@ -17,15 +17,21 @@ export default async (req) => {
     return Response.json({ error: 'Invalid JSON body' }, { status: 400 });
   }
 
-  const { apiKey, model, system, messages, maxTokens, temperature, stream, webSearch, topP, topK, stopSequences } = payload;
+  const { apiKey, model, system, messages, maxTokens, temperature, stream, webSearch, topP, topK, stopSequences, thinking } = payload;
   if (!apiKey) return Response.json({ error: 'Missing Anthropic API key' }, { status: 400 });
   if (!Array.isArray(messages) || !messages.length) {
     return Response.json({ error: 'Missing messages' }, { status: 400 });
   }
 
+  // Extended thinking: the client asks for a budget it can afford. Thinking
+  // tokens count against max_tokens and the budget must be at least 1024, so
+  // max_tokens is raised above it rather than the request being rejected.
+  const budget = Math.max(0, Math.floor(Number(thinking?.budget_tokens) || 0));
+  const wantsThinking = thinking?.type === 'enabled' && budget >= 1024;
+
   const body = {
     model: model || 'claude-haiku-4-5',
-    max_tokens: Math.min(Number(maxTokens) || 1024, 32000),
+    max_tokens: Math.min(Math.max(Number(maxTokens) || 1024, wantsThinking ? budget + 1024 : 0), 32000),
     system: system || undefined,
     messages,
     stream: !!stream,
@@ -40,9 +46,14 @@ export default async (req) => {
     const stops = stopSequences.map(String).filter(Boolean).slice(0, 4);
     if (stops.length) body.stop_sequences = stops;
   }
+  // Thinking is incompatible with temperature / top_p / top_k, so a thinking
+  // request sends none of them; supported models summarise their reasoning.
+  if (wantsThinking) {
+    body.thinking = { type: 'enabled', budget_tokens: budget, display: 'summarized' };
+  }
   // Sampling params are rejected with a 400 on Opus 4.7+ / Sonnet 5 — only
   // forward them to models that still accept them.
-  if (/^claude-(haiku-4-5|sonnet-4-6)/.test(body.model)) {
+  if (!wantsThinking && /^claude-(haiku-4-5|sonnet-4-6)/.test(body.model)) {
     if (temperature != null) body.temperature = Math.max(0, Math.min(1, Number(temperature)));
     if (topP != null) body.top_p = Math.max(0, Math.min(1, Number(topP)));
     if (topK > 0) body.top_k = Math.max(1, Math.min(500, Number(topK)));

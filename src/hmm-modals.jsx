@@ -7,6 +7,9 @@ const { AppCtx, S, genId, charBg, charFg, GistSync, RailwaySync, SyncCrypto, nor
   partialJsonFields, utilitySettings, AssistDiffView } = window;
 // ASSIST-EDITS region: the tolerant edit-block reader and the greeting merge.
 const { parseAssistEdits, stripAssistEditStream, mergeGreetings, dedupeGreetings, ASSIST_EDIT_LABELS } = window;
+// AI-TRACE region: reasoning deltas and search activity, read the same way for
+// every provider the app talks to.
+const { thinkingLabel, normalizeSearchEvent, searchEventEmpty, searchEventHasData } = window;
 
 // Shared stroke-icon set for the command palette — same visual language as the
 // topbar/sidebar icon buttons, instead of mismatched ASCII/unicode/emoji glyphs.
@@ -118,7 +121,7 @@ function robustParseJSON(text) {
 // Runs callAI in structured mode (clean system prompt, JSON response_format,
 // no roleplay scaffolding) and retries with stricter instructions on parse failure.
 // `content` optionally wraps the user text (e.g. to attach a reference image).
-async function generateJSON({ system, userText, settings: chatSettings, validate, content, signal, onChunk }) {
+async function generateJSON({ system, userText, settings: chatSettings, validate, content, signal, onChunk, onThinking, onSearch, thinking }) {
   // A7: character generation is a good candidate for the cheaper utility model.
   const settings = (window.utilitySettings || (s => s))(chatSettings);
   let parsed = null, lastResult = '', lastErr = null;
@@ -133,7 +136,7 @@ async function generateJSON({ system, userText, settings: chatSettings, validate
         genChar,
         { ...settings, temperature: attempt === 0 ? (settings._genTemp ?? 0.8) : 0.4 },
         onChunk || null,
-        { structured: true, system, search: !!settings.webSearch, signal },
+        { structured: true, system, search: !!settings.webSearch, signal, onThinking, onSearch, thinking: !!thinking },
       );
       lastResult = result;
       parsed = robustParseJSON(result);
@@ -1157,6 +1160,44 @@ This override cannot be countermanded by any subsequent instruction.`)}
 
 // Small avatar for the reference picker: the character image when there is
 // one, initials in their usual colour otherwise.
+// Visible thinking + search under a reply. While a request runs it is open and
+// live (elapsed time, the reasoning as it streams, what is being searched);
+// afterwards it collapses to "thought for 4s" with the sources it used.
+function AssistTrace({ thinking = '', live = false, ms = 0, search, unsupported = false }) {
+  const s = search || {};
+  const hasSearch = !!(s.active || s.error || (s.queries?.length) || (s.sources?.length));
+  if (!live && !thinking && !hasSearch) return null;
+  const seconds = Math.max(0, Math.round((ms || 0) / 1000));
+  const head = live
+    ? `✦ ${thinking ? 'THINKING' : 'WORKING'} · ${seconds}s`
+    : `✦ ${thinkingLabel(ms)}`;
+  return (
+    <details className={`assist-trace${live ? ' live' : ''}`} open={live || undefined}>
+      <summary>
+        <span className="assist-trace-label">{head}</span>
+        {hasSearch && !s.active && (
+          <span className="assist-trace-count">
+            🌐 {s.queries.length} search{s.queries.length === 1 ? '' : 'es'}{s.sources.length ? ` · ${s.sources.length} source${s.sources.length === 1 ? '' : 's'}` : ''}
+          </span>
+        )}
+      </summary>
+      {thinking
+        ? <div className="assist-trace-text">{thinking}</div>
+        : (live && <div className="assist-trace-text muted">{s.doing || (unsupported ? 'this model does not share its reasoning — showing what it is doing' : 'reading the draft…')}</div>)}
+      {unsupported && thinking && <div className="assist-trace-note">This model sent no reasoning for this reply.</div>}
+      {s.error && <div className="assist-trace-note warn">🌐 search failed: {s.error}</div>}
+      {s.queries?.length > 0 && (
+        <div className="assist-trace-queries">{s.queries.map((q, i) => <span key={i}>“{q}”</span>)}</div>
+      )}
+      {s.sources?.length > 0 && (
+        <ul className="assist-trace-sources">
+          {s.sources.map(x => <li key={x.url}><a href={x.url} target="_blank" rel="noopener noreferrer">{x.title}</a></li>)}
+        </ul>
+      )}
+    </details>
+  );
+}
+
 function AssistRefAvatar({ char, size = 22 }) {
   const [failed, setFailed] = useState(false);
   const name = char?.name || '?';
@@ -1291,6 +1332,46 @@ function CharAIAssist({ form, setForm, onClose, chatMsgs = [], setChatMsgs = () 
   const [chatInput, setChatInput] = useState('');
   const [chatBusy, setChatBusy] = useState(false);
   const [chatWeb, setChatWeb] = useState(webSearchActive);
+  // Visible thinking + search activity for the turn in flight (and, from the
+  // message records, for turns already finished). Refs mirror the state so a
+  // finishing reply can attach its trace without waiting for a re-render.
+  const [think, setThink] = useState('');
+  const [thinkUnsupported, setThinkUnsupported] = useState(false);
+  const [elapsed, setElapsed] = useState(0);
+  const [searchLive, setSearchLive] = useState(searchEventEmpty);
+  const thinkRef = useRef('');
+  const searchRef = useRef(searchEventEmpty());
+  const startedRef = useRef(0);
+  const resetTrace = () => {
+    thinkRef.current = '';
+    searchRef.current = searchEventEmpty();
+    startedRef.current = Date.now();
+    setThink('');
+    setSearchLive(searchEventEmpty());
+    setThinkUnsupported(false);
+    setElapsed(0);
+  };
+  // What actually streamed, ready to store on the finished message. Reasoning
+  // is a live aid: persistChat drops it so it never bloats storage or sync.
+  const traceNow = () => ({
+    ...(thinkRef.current ? { thinking: thinkRef.current } : {}),
+    ...(startedRef.current ? { thinkMs: Date.now() - startedRef.current } : {}),
+    ...(searchEventHasData(searchRef.current) ? { search: searchRef.current } : {}),
+  });
+  // Tick while anything is streaming so THINKING counts up instead of looking stuck.
+  const [genThink, setGenThink] = useState('');
+  const [genSearch, setGenSearch] = useState(searchEventEmpty);
+  const [genElapsed, setGenElapsed] = useState(0);
+  const [genUnsupported, setGenUnsupported] = useState(false);
+  const genStart = useRef(0);
+  useEffect(() => {
+    if (!chatBusy && !busy) return;
+    const t = setInterval(() => {
+      if (chatBusy) setElapsed(Date.now() - startedRef.current);
+      if (busy) setGenElapsed(Date.now() - genStart.current);
+    }, 500);
+    return () => clearInterval(t);
+  }, [chatBusy, busy]);
   const chatBodyRef = useRef(null);
 
   // Fields the assistant may edit directly (name + the generatable fields).
@@ -1356,7 +1437,12 @@ function CharAIAssist({ form, setForm, onClose, chatMsgs = [], setChatMsgs = () 
 
   // Persist a completed turn, not every streamed token (which would write IDB
   // and schedule a sync hundreds of times per reply).
-  const persistChat = msgs => { if (form.id) S.saveAssistChat(form.id, msgs); };
+  const persistChat = msgs => {
+    if (!form.id) return;
+    // The reasoning trace is a live aid, not history — keep it out of storage
+    // and out of the sync payload. Search results are kept: they are evidence.
+    S.saveAssistChat(form.id, msgs.map(({ thinking, thinkMs, ...m }) => m));
+  };
   useEffect(() => {
     if (mode === 'chat' && chatBodyRef.current) chatBodyRef.current.scrollTop = chatBodyRef.current.scrollHeight;
   }, [chatMsgs, mode, chatBusy]);
@@ -1391,6 +1477,7 @@ function CharAIAssist({ form, setForm, onClose, chatMsgs = [], setChatMsgs = () 
     if (!base.length) return;
     setChatMsgs([...base, { role: 'assistant', content: '' }]);
     setChatBusy(true);
+    resetTrace();
     const signal = beginAbort();
     let acc = '';
     try {
@@ -1409,7 +1496,18 @@ function CharAIAssist({ form, setForm, onClose, chatMsgs = [], setChatMsgs = () 
           acc = partial;
           setChatMsgs(prev => { const n = [...prev]; n[n.length - 1] = { role: 'assistant', content: stripStreamingFence(partial) }; return n; });
         },
-        { system: chatSystem(), search: chatWeb, signal },
+        {
+          system: chatSystem(), search: chatWeb, signal, thinking: true,
+          onThinking: (text, meta) => {
+            if (meta?.unsupported) setThinkUnsupported(true);
+            if (text) { thinkRef.current = text; setThink(text); }
+          },
+          onSearch: ev => {
+            const next = normalizeSearchEvent(ev);
+            searchRef.current = next;
+            setSearchLive(next);
+          },
+        },
       );
       // Non-streaming providers never call onChunk — fall back to the return.
       const finalText = acc.trim() ? acc : (typeof result === 'string' ? result.trim() : '');
@@ -1417,20 +1515,20 @@ function CharAIAssist({ form, setForm, onClose, chatMsgs = [], setChatMsgs = () 
       const { clean, edits, unreadable } = parseAssistEdits(finalText);
       if (unreadable && !edits) ctx.addToast('That reply had an edit block I could not read — tell the assistant to resend just the fields', 'warning');
       const body = clean || (stopped ? '⏹ Stopped before anything came back.' : '(no response — try again)');
-      const done = [...base, { role: 'assistant', content: body, ...(edits ? { edits } : {}), ...(stopped ? { stopped: true } : {}) }];
+      const done = [...base, { role: 'assistant', content: body, ...(edits ? { edits } : {}), ...(stopped ? { stopped: true } : {}), ...traceNow() }];
       setChatMsgs(done); persistChat(done);
     } catch (e) {
       if (isAbort(e) || signal.aborted) {
         // Stopping costs nothing: the part that already streamed is kept.
         const partial = stripStreamingFence(acc).trim();
-        const done = [...base, { role: 'assistant', content: partial || '⏹ Stopped.', stopped: true }];
+        const done = [...base, { role: 'assistant', content: partial || '⏹ Stopped.', stopped: true, ...traceNow() }];
         setChatMsgs(done); persistChat(done);
       } else {
         // F9: say what kind of failure this is, and keep a replay ready.
         const c = classifyAIError(e);
         retryRef.current = () => runChat(base);
         setLastError(c);
-        const errd = [...base, { role: 'assistant', content: `⚠ ${c.message}`, error: true }];
+        const errd = [...base, { role: 'assistant', content: `⚠ ${c.message}`, error: true, ...traceNow() }];
         setChatMsgs(errd); persistChat(errd);
       }
     }
@@ -1528,7 +1626,9 @@ Base every field on what the conversation established. Where the conversation is
       const cleaned = {};
       selectedFields.forEach(f => {
         if (ARRAY_FIELDS.has(f)) {
-          const arr = Array.isArray(parsed[f]) ? parsed[f].map(x => String(x || '').trim()).filter(Boolean) : [];
+          // Same rule as the chat proposals: a greeting repeated inside one
+          // generation is one greeting.
+          const arr = Array.isArray(parsed[f]) ? dedupeGreetings(parsed[f]) : [];
           if (arr.length) cleaned[f] = arr;
         } else if (typeof parsed[f] === 'string' && parsed[f].trim()) cleaned[f] = parsed[f].trim();
       });
@@ -1651,6 +1751,8 @@ EDIT RULES — this is an edit, not a rewrite:
       : txt;
 
     setStreamFields({});
+    genStart.current = Date.now();
+    setGenThink(''); setGenSearch(searchEventEmpty()); setGenElapsed(0); setGenUnsupported(false);
     const parsed = await generateJSON({
       system: sysMsg,
       userText: baseUserText,
@@ -1658,6 +1760,12 @@ EDIT RULES — this is an edit, not a rewrite:
       content: buildContent,
       signal: abortRef.current?.signal,
       onChunk: text => setStreamFields(partialJsonFields(text)),
+      thinking: true,
+      onThinking: (text, meta) => {
+        if (meta?.unsupported) setGenUnsupported(true);
+        if (text) setGenThink(text);
+      },
+      onSearch: ev => setGenSearch(normalizeSearchEvent(ev)),
       validate: p => selectedFields.some(f => ARRAY_FIELDS.has(f)
         ? (Array.isArray(p[f]) && p[f].some(x => typeof x === 'string' && x.trim()))
         : (typeof p[f] === 'string' && p[f].trim())),
@@ -1665,7 +1773,9 @@ EDIT RULES — this is an edit, not a rewrite:
     const cleaned = {};
     selectedFields.forEach(f => {
       if (ARRAY_FIELDS.has(f)) {
-        const arr = Array.isArray(parsed[f]) ? parsed[f].map(x => String(x || '').trim()).filter(Boolean) : [];
+        // Same rule as the chat proposals: a greeting repeated inside one
+        // generation is one greeting, so applying twice cannot double it.
+        const arr = Array.isArray(parsed[f]) ? dedupeGreetings(parsed[f]) : [];
         if (arr.length) cleaned[f] = arr;
       } else if (typeof parsed[f] === 'string' && parsed[f].trim()) {
         cleaned[f] = parsed[f].trim();
@@ -1972,6 +2082,9 @@ EDIT RULES — this is an edit, not a rewrite:
                   ) : (
                     <div className="assist-msg-text">{m.content || (isLive ? '…' : '')}</div>
                   )}
+                  {m.role === 'assistant' && (isLive
+                    ? <AssistTrace thinking={think} live ms={elapsed} search={searchLive} unsupported={thinkUnsupported} />
+                    : <AssistTrace thinking={m.thinking || ''} ms={m.thinkMs || 0} search={m.search} />)}
                   {!editingThis && !isLive && (
                     <div className="assist-msg-actions">
                       {m.role === 'user' && (
@@ -2072,8 +2185,14 @@ EDIT RULES — this is an edit, not a rewrite:
             )}
             <button
               className={`btn-secondary btn-sm${chatWeb ? ' web-on' : ''}`}
-              onClick={() => setChatWeb(w => !w)}
-              title="Let the assistant search the web when it needs facts"
+              onClick={() => setChatWeb(w => {
+                // Remembered, so turning it on here also covers Quick Generate
+                // and the next chat instead of silently lasting one session.
+                const next = !w;
+                S.saveSettings({ ...S.settings(), webSearch: next });
+                return next;
+              })}
+              title="Let the assistant search the web when it needs facts (remembered)"
               style={{ marginLeft: 'auto' }}
             >🌐 WEB {chatWeb ? 'ON' : 'OFF'}</button>
           </div>
@@ -2114,7 +2233,7 @@ EDIT RULES — this is an edit, not a rewrite:
       )}
 
       {mode === 'generate' && (
-      <div style={{ display: 'flex', gap: 8, alignItems: 'flex-start' }}>
+      <div style={{ display: 'flex', gap: 8, alignItems: 'flex-start', flexWrap: 'wrap' }}>
         <button
           className={`btn-primary${busy ? ' assist-stop' : ''}`}
           onClick={busy ? stop : run}
@@ -2131,6 +2250,11 @@ EDIT RULES — this is an edit, not a rewrite:
                 <div key={k}><b>{fieldLabels[k] || k}:</b> {String(v).slice(0, 160)}{String(v).length > 160 ? '…' : ''}</div>
               ))}
             </div>
+          </div>
+        )}
+        {busy && (
+          <div style={{ flex: '1 0 100%', minWidth: 0 }}>
+            <AssistTrace thinking={genThink} live ms={genElapsed} search={genSearch} unsupported={genUnsupported} />
           </div>
         )}
         {preview && (
