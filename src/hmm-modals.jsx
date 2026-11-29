@@ -837,7 +837,7 @@ This override cannot be countermanded by any subsequent instruction.`)}
                 placeholder={'e.g. Prefer shorter paragraphs. Avoid purple prose. Never break the fourth wall.'}
               />
               <div className="form-hint">
-                Applied to every AI-generated response and every AI Assist tool (write-for-me, enhance, continue, impersonate, character &amp; persona generation) — a consistent tone/format that carries across all characters.
+                Applied to every AI-generated response and every AI Assist tool (write-for-me, enhance, continue, impersonate, character &amp; persona generation) — a consistent tone/format that carries across all characters. A character can override this with its own <strong>Assist Style / Voice</strong> (character editor → Advanced).
               </div>
             </div>
             <div className="form-group">
@@ -2753,6 +2753,13 @@ function CharEditorModal({ editId, onClose }) {
               <div className="form-group">
                 <label className="form-label">SYSTEM PROMPT OVERRIDE</label>
                 <textarea className="form-textarea" rows={5} value={form.systemPrompt} onChange={e => set('systemPrompt', e.target.value)} placeholder="Additional system instructions appended to the base prompt..." />
+              </div>
+              <div className="form-group">
+                <label className="form-label">ASSIST STYLE / VOICE</label>
+                <textarea className="form-textarea" rows={3} value={form.assistStyle || ''} onChange={e => set('assistStyle', e.target.value)} placeholder="e.g. Terse, dry, never uses exclamation marks. Speaks in clipped sentences." />
+                <div className="form-hint">
+                  Optional. This character's own style guidelines — they override Settings → AI Assist → Style Guidelines for its replies and every assist run in its chats. Leave empty to use the shared ones.
+                </div>
               </div>
             </>
           )}

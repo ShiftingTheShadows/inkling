@@ -9,7 +9,7 @@ Effort tags: **S** ≈ under an hour, **M** ≈ an afternoon, **L** ≈ a day or
 > **Status:** D24, D27, A3, F35, D25, A4, A1, A2, A5, A6, A7, B9, B10, B11, B12,
 > A8, B13, B14, B15, B16, B17, B18, C19, C20, C21, C22, C23, D26, D28, D29, D30, E31, E32, E33, E34,
 > F36, F37, F38, F39, F40, F41, F42, F43 and F44 are implemented; batch G below is the
-> follow-up pass, where G1–G9, G12 and G16–G19 are implemented and G8, G10, G11 and G13–G15
+> follow-up pass, where G1–G9 and G12–G19 are implemented and G10, G11 and G13–G15
 > are open — see
 > [plans/2026-11-17-data-safety-three.md](superpowers/plans/2026-11-17-data-safety-three.md).
 > D29's three product decisions were answered before it was built; the chosen paths are
@@ -334,8 +334,20 @@ user had typed.
   the wiring) and checked in the preview both ways: with no usage it read 3 messages / 137
   estimated tokens / 1% of 16,000 and the amber note; after a message carried usage it read
   the green “reported 1,280 tokens” note. *(M)*
-- **G8.** **Per-character assist style and remembered options.** `assistStyleGuidelines`
-  is global; let a character override it and remember the last length/direction per chat. *(S)*
+- **G8 — done.** **Per-character assist style and remembered options.** `assistStyleGuidelines`
+  was global, so one character could not be clipped and another ornate. A character now carries
+  its own **Assist Style / Voice** (character editor → Advanced); `assistStyleFor(char, settings)`
+  resolves it everywhere prose is built — the roleplay system prompt, every assist run, and the
+  in-place rewrite — with the card winning and Settings the fallback, so the two can never
+  disagree. The assist panel shows `VOICE: CARD` when the card is in force. The panel also
+  remembers LENGTH, direction and tone per chat under `hmm_assist_prefs_<chatId>` (device-local,
+  excluded from sync pushes and deleted with the character), so reopening a conversation restores
+  what the last run used instead of resetting to MED; the first pass after a load only adopts the
+  stored values so the defaults cannot overwrite them. Pinned by `test/assist-style.test.js` (44
+  assertions) and checked in the preview with a mocked provider: a card style of
+  `CARD-VOICE-MARK` and a global `GLOBAL-STYLE-MARK` produced a request carrying only the card
+  style, LONG and the typed direction reached the prompt, the prefs came back after a reload, and
+  clearing the card style hid the badge while keeping the chat's direction. *(S)*
 - **G9 — done.** **Assist failure honesty.** A failed assist used to be one
   `Assist error: 401 …` toast whether the key was missing, refused or merely rate limited,
   and there was no way to run the request again — worse, `callAI` turns a provider failure
@@ -452,9 +464,8 @@ user had typed.
 Everything marked done above is shipped; this list is only the open items, in the order they
 should be tackled.
 
-1. **G8** — per-character assist style (S)
-2. **G13** — settings search (M)
-3. **G14** — mobile layout pass (M)
-4. **G15** — avatar crop and fallback (S)
-5. **G10** — field-scoped character generation (M)
-6. **G11** — virtualized transcript (L)
+1. **G13** — settings search (M)
+2. **G14** — mobile layout pass (M)
+3. **G15** — avatar crop and fallback (S)
+4. **G10** — field-scoped character generation (M)
+5. **G11** — virtualized transcript (L)

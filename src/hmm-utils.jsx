@@ -95,7 +95,7 @@ const __get = (k, fb) => __mem.has(k) ? __mem.get(k) : fb;
 // so writing them shouldn't schedule an auto-sync push (see hmm-app.jsx).
 // Drafts and the automatic restore point are device-local and not part of the
 // sync payload, so writing them must not schedule an auto-sync push.
-const __notifyDataChange = k => { if (!k.startsWith('hmm_draft_') && !k.startsWith('hmm_facts_') && !k.startsWith('hmm_snapshot_') && k !== 'hmm_textbox_font' && window.__hmmOnDataChange) window.__hmmOnDataChange(); };
+const __notifyDataChange = k => { if (!k.startsWith('hmm_draft_') && !k.startsWith('hmm_facts_') && !k.startsWith('hmm_assist_prefs_') && !k.startsWith('hmm_snapshot_') && k !== 'hmm_textbox_font' && window.__hmmOnDataChange) window.__hmmOnDataChange(); };
 const __set = (k, v) => { __mem.set(k, v); __idbPut(k, v); __notifyDataChange(k); };
 // F36: chat summaries are derived state - writing one is not a data change, or
 // every message save would queue a second auto-sync push for data the payload
@@ -500,6 +500,16 @@ const S = {
     __mem.delete(`hmm_facts_${id}`); __idbDel(`hmm_facts_${id}`);
     return true;
   },
+  // G8: the assist panel's last length/direction per chat. Device-local like a
+  // draft — it is a working preference, not part of the character record.
+  assistPrefs: id => (id ? __get(`hmm_assist_prefs_${id}`, {}) : {}),
+  saveAssistPrefs: (id, v) => {
+    if (!id) return false;
+    const clean = assistPrefsNormalize(v);
+    if (clean.length !== 'medium' || clean.direction || clean.tone) { __set(`hmm_assist_prefs_${id}`, clean); return true; }
+    __mem.delete(`hmm_assist_prefs_${id}`); __idbDel(`hmm_assist_prefs_${id}`);
+    return true;
+  },
   draft: id => __get(`hmm_draft_${id}`, ''),
   saveDraft: (id, v) => v ? __set(`hmm_draft_${id}`, v) : (__mem.delete(`hmm_draft_${id}`), __idbDel(`hmm_draft_${id}`)),
   lorebook: () => __get('hmm_lorebook', []),
@@ -519,8 +529,8 @@ const S = {
   },
   saveScripts: v => __set('hmm_scripts', v),
   deleteCharData: id => {
-    __mem.delete(`hmm_chat_${id}`); __mem.delete(`hmm_hist_${id}`); __mem.delete(`hmm_draft_${id}`); __mem.delete(`hmm_assist_${id}`); __mem.delete(`hmm_assist_fb_${id}`); __mem.delete(`hmm_facts_${id}`);
-    __idbDel(`hmm_chat_${id}`); __idbDel(`hmm_hist_${id}`); __idbDel(`hmm_draft_${id}`); __idbDel(`hmm_assist_${id}`); __idbDel(`hmm_assist_fb_${id}`); __idbDel(`hmm_facts_${id}`);
+    __mem.delete(`hmm_chat_${id}`); __mem.delete(`hmm_hist_${id}`); __mem.delete(`hmm_draft_${id}`); __mem.delete(`hmm_assist_${id}`); __mem.delete(`hmm_assist_fb_${id}`); __mem.delete(`hmm_facts_${id}`); __mem.delete(`hmm_assist_prefs_${id}`);
+    __idbDel(`hmm_chat_${id}`); __idbDel(`hmm_hist_${id}`); __idbDel(`hmm_draft_${id}`); __idbDel(`hmm_assist_${id}`); __idbDel(`hmm_assist_fb_${id}`); __idbDel(`hmm_facts_${id}`); __idbDel(`hmm_assist_prefs_${id}`);
     __chatOnDisk.delete(id); __chatLoaded.delete(id);
     const meta = { ...(__get('hmm_chat_meta', {}) || {}) };
     if (id in meta) { delete meta[id]; __setQuiet('hmm_chat_meta', meta); }
@@ -698,6 +708,8 @@ const CHANGELOG = [
     version: '2026-11-29',
     date: 'Nov 29, 2026',
     items: [
+      'New: a character can carry its own voice. Assist Style / Voice in the character editor (Advanced) overrides the shared Style Guidelines for the replies and assist runs in its own chats, and the assist panel marks it VOICE: CARD so it is clear which rules are in force.',
+      'New: the assist panel remembers its LENGTH, direction and tone per chat, so reopening a conversation picks up where that run left off.',
       'New: `?` opens a shortcut sheet listing every binding by context (anywhere, in a chat, in the composer, editing a message, in the palette). The command palette also runs actions now: start the query with > and type what you want to do — >summarize, >new chat, >export, >present — and it runs against the open chat instead of opening a dialog about it.',
       'New: a context inspector shows what the next message will actually send — the built system prompt in full (copyable), the message count, the estimated input tokens and the share of the window they take — from the context bar, or from More actions. It says plainly whether the figure is provider-reported or estimated, states so when no reply has reported usage yet, and puts SUMMARIZE CONTEXT one button away when there is something worth folding.',
       'New: the newest reply can be retold without losing it. Open the vary menu on a reply for REWRITE, PUNCH UP, SHORTER, LONGER or NARRATE, read the change as a word diff in the assist sidebar, and ADD VARIATION to keep it — the original stays on the swipe arrows, so ‹ 1/2 › takes you back. A variation retells the same beats and dialogue and never invents new events.',
@@ -1920,7 +1932,7 @@ function buildSystemPrompt(char, settings, messages = [], facts = null) {
     factsBlock || null,
     `Stay in character as ${char.name}. Use *asterisks* for actions/narration. Be engaging, vivid, and responsive.`,
     `When you see a message starting with [NARRATOR:], treat it as an omniscient narrator setting the scene — respond accordingly.`,
-    settings?.assistStyleGuidelines?.trim() && `[STYLE GUIDELINES — apply to every response]\n${m(settings.assistStyleGuidelines.trim())}`,
+    assistStyleFor(char, settings).style && `[STYLE GUIDELINES — apply to every response]\n${m(assistStyleFor(char, settings).style)}`,
     textboxInstructions,
   ].filter(Boolean).join('\n\n');
 }
@@ -3627,6 +3639,32 @@ function assistReviewNext(prev, { mode = '', direction = '', length = 'medium', 
   };
 }
 
+/* ASSIST-STYLE-START */
+// G8: a character can carry its own voice, which wins over the global style
+// guidelines. Everything that builds prose (replies, assists) resolves the
+// style through here so the card and Settings can never disagree.
+function assistStyleFor(char, settings) {
+  const own = String(char?.assistStyle ?? '').trim();
+  if (own) return { style: own, source: 'character' };
+  const shared = String(settings?.assistStyleGuidelines ?? '').trim();
+  return { style: shared, source: shared ? 'global' : '' };
+}
+
+// The assist panel remembers one length/direction/tone per chat. Stored values
+// can predate a rename or be hand-edited, so every read is normalised.
+function assistPrefsNormalize(prefs) {
+  const p = prefs && typeof prefs === 'object' ? prefs : {};
+  const length = ['short', 'medium', 'long'].includes(p.length) ? p.length : 'medium';
+  const direction = typeof p.direction === 'string' ? p.direction.slice(0, 400) : '';
+  const tone = typeof p.tone === 'string' ? p.tone.slice(0, 40) : '';
+  return { length, direction, tone };
+}
+
+function assistPrefsPatch(prefs, patch = {}) {
+  return assistPrefsNormalize({ ...assistPrefsNormalize(prefs), ...(patch || {}) });
+}
+/* ASSIST-STYLE-END */
+
 /* MSG-VARY-START */
 // G5: one tap on the newest reply retells it — same scene, different telling —
 // and the result lands as another branch, so the original stays one swipe away
@@ -4820,6 +4858,7 @@ Object.assign(window, {
   normalizeSearchEvent, searchEventEmpty, searchEventHasData,
   assistSelectionIn, assistMessageTarget, assistTargetSplice,
   groupContinueSpeaker,
+  assistStyleFor, assistPrefsNormalize, assistPrefsPatch,
   assistFeedbackAdd, assistFeedbackBlock, AUDIT_FIELDS, auditCardPrompt, normalizeAuditFindings,
   auditDriftPrompt, normalizeDriftFindings, DISTILL_FIELDS, distillChatPrompt, normalizeDistilledFields,
   FRAGMENT_TONES, fragmentToneHint, fragmentPrompt, fragmentSplice,

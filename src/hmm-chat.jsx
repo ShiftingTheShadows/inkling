@@ -12,7 +12,8 @@ const { AppCtx, S, genId, estimateTokens, contextTokensFromMessages, modelContex
   msgVaryActions, msgVaryAction, msgVaryPrompt, msgVaryBranch,
   buildChapters, storySoFarPrompt, normalizeStoryRecap,
   summaryFold, summaryUndo, summaryUndoCount,
-  addFact, updateFact, deleteFact } = window;
+  addFact, updateFact, deleteFact,
+  assistStyleFor, assistPrefsPatch } = window;
 const { CharAvatar, Textbox } = window;
 
 // G18: a suggestion rendered as an edit — additions in green, removals in red,
@@ -138,7 +139,7 @@ function Message({ msg, char, settings, isStreaming, isLatest, grouped, onDelete
       const { system, user } = fragmentPrompt({
         char, persona: settings?.activePersona, text: editVal,
         fragment: editVal.slice(s, e), tone,
-        style: settings?.assistStyleGuidelines ? `Style guidelines: ${settings.assistStyleGuidelines}` : '',
+        style: assistStyleFor(char, settings).style ? `Style guidelines: ${assistStyleFor(char, settings).style}` : '',
       });
       const out = await callAI(
         [{ role: 'user', content: user }],
@@ -698,6 +699,22 @@ function ChatView() {
   const [assistDir, setAssistDir] = useState('');
   const [assistLen, setAssistLen] = useState('medium');
   const [assistTone, setAssistTone] = useState('');
+  // G8: length/direction are remembered per chat, so reopening a conversation
+  // picks up where the last run left off instead of resetting to MED.
+  const assistPrefsLoaded = useRef(null);
+  useEffect(() => {
+    const prefs = S.assistPrefs(char.id);
+    assistPrefsLoaded.current = null;
+    setAssistLen(prefs.length);
+    setAssistDir(prefs.direction);
+    setAssistTone(prefs.tone);
+  }, [char.id]);
+  useEffect(() => {
+    // The first pass after a load only adopts the stored values; writing it back
+    // here would overwrite them with the defaults the state still holds.
+    if (assistPrefsLoaded.current !== char.id) { assistPrefsLoaded.current = char.id; return; }
+    S.saveAssistPrefs(char.id, assistPrefsPatch(S.assistPrefs(char.id), { length: assistLen, direction: assistDir, tone: assistTone }));
+  }, [char.id, assistLen, assistDir, assistTone]);
   // G19: which message the assist is working on, if not the composer, plus the
   // little button that appears when text is selected inside the transcript.
   const [msgTarget, setMsgTarget] = useState(null);
@@ -1498,8 +1515,10 @@ const LENGTH_HINTS = {
     try {
       // A7: assists use the configured utility model when there is one.
       const settingsNow = utilitySettings({ ...settings, temperature: 0.9 });
-      const styleHint = settings.assistStyleGuidelines?.trim()
-        ? `\n\nStyle guidelines to follow: ${settings.assistStyleGuidelines.trim()}`
+      // G8: the card's own voice wins over the global style guidelines.
+      const assistStyle = assistStyleFor(char, settings).style;
+      const styleHint = assistStyle
+        ? `\n\nStyle guidelines to follow: ${assistStyle}`
         : '';
       let result;
 
@@ -2276,6 +2295,7 @@ const LENGTH_HINTS = {
                 {aiAssisting ? '■ STOP (KEEPS PARTIAL)' : `RUN ${assistMode.toUpperCase()} →`}
               </button>
               <div className="assist-side-foot">
+                {assistStyleFor(char, settings).source === 'character' && <span className="assist-style-src" title="This character carries its own style, which overrides Settings → AI Assist.">VOICE: CARD</span>}
                 {assistMode === 'enhance' ? 'With text selected, only that part is rewritten.' : 'Ctrl+↵ runs · Ctrl+. opens this panel'}
               </div>
             </div>
