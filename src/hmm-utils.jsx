@@ -695,6 +695,9 @@ const CHANGELOG = [
     version: '2026-11-29',
     date: 'Nov 29, 2026',
     items: [
+      'Fixed: proposed character fields from the assist no longer vanish because of a fence. The reader accepts ```edit, ```json, a bare ```, no fence at all, and a block cut off by the token limit — plus snake_case keys, smart quotes, trailing commas and a list where a string was asked for. If a block truly cannot be read, the reply hides it and says so instead of silently applying nothing.',
+      'Fixed: alternate greetings are merged, not appended. Applying a proposal twice, or applying one that repeats a greeting you already have, adds only what is new ("1 added · 1 already there"), and an alt-greetings proposal gains a REPLACE button to swap the list instead.',
+      'New: edit a proposed field before it lands — ✎ EDIT on any proposal opens its text to correct, then APPLY EDITED writes your wording instead of the model\'s.',
       'New: summarizing is undoable. The summary keeps everything it folded away, so ↺ UNDO SUMMARY on the summary card (or Undo Summary in More actions) puts the whole transcript back exactly as it was — same messages, order and timestamps — and still works after a reload. Undo removes the summary itself, so it cannot be used twice; a summary predating this cannot be undone and says so.',
       'New: the AI assist can work on a message, not just your draft. Every message in the transcript has a ✦ action, and selecting text inside a reply offers ASSIST SELECTION where your cursor is — either way the sidebar names who wrote it, shows the rewrite as a green/red diff, and ACCEPT / UPDATE MESSAGE writes it back into that message in place (the rest of the transcript is untouched).',
       'New: the character AI assist proposes edits as diffs too. Instead of a row of Apply chips, each proposed field shows its current text against the new text — additions green, removals struck red, with word counts — and APPLY ALL, per-field APPLY and DISMISS sit in a review strip under the conversation so a whole rewritten field can be read before it lands.',
@@ -3973,6 +3976,259 @@ function summaryUndoCount(messages) {
 }
 /* SUMMARY-UNDO-END */
 
+/* ASSIST-EDITS-START */
+// The character assist proposes field text in a fenced block at the end of a
+// reply. Models are unreliable about that block: they write ```json, or a bare
+// ```, or forget the fence, or leave it unterminated when the reply hits the
+// token limit, or use snake_case keys. Every one of those used to end with
+// "nothing applied", so this reader accepts all of them and reports honestly
+// when it truly cannot read one.
+//
+// It also never appends the same alternate greeting twice: applying a proposal
+// (or the same proposal again) adds only what is genuinely new.
+const ASSIST_EDIT_LABELS = {
+  name: 'Name', description: 'Description', personality: 'Personality', scenario: 'Scenario',
+  firstMessage: 'First Message', alternateGreetings: 'Alt Greetings',
+  exampleDialogues: 'Example Dialogues', systemPrompt: 'System Prompt',
+};
+
+const ASSIST_FIELD_KEYS = {
+  name: 'name', description: 'description', personality: 'personality', scenario: 'scenario',
+  firstmessage: 'firstMessage', greeting: 'firstMessage', opening: 'firstMessage',
+  firstline: 'firstMessage', firstmessagealternates: 'alternateGreetings',
+  altgreeting: 'alternateGreetings', altgreetings: 'alternateGreetings',
+  alternategreeting: 'alternateGreetings', alternategreetings: 'alternateGreetings',
+  alternategreetingslist: 'alternateGreetings', greetings: 'alternateGreetings',
+  greetingvariants: 'alternateGreetings', othergreetings: 'alternateGreetings',
+  exampledialogues: 'exampleDialogues', exampledialogue: 'exampleDialogues',
+  examples: 'exampleDialogues', mesexample: 'exampleDialogues', dialogueexamples: 'exampleDialogues',
+  systemprompt: 'systemPrompt', systemprompts: 'systemPrompt', system: 'systemPrompt',
+  instructions: 'systemPrompt', additionalinstructions: 'systemPrompt',
+};
+
+// `first_message`, `Alternate Greetings`, `firstMessage` → the app's camelCase
+// field name, or '' when the key is not something the assistant may edit.
+function assistFieldKey(key) {
+  const raw = String(key || '').trim();
+  if (!raw) return '';
+  if (Object.prototype.hasOwnProperty.call(ASSIST_EDIT_LABELS, raw)) return raw;
+  const squashed = raw.replace(/[\s_-]+/g, '').toLowerCase();
+  return ASSIST_FIELD_KEYS[squashed] || '';
+}
+
+const assistGreetingKey = s => String(s ?? '')
+  .replace(/\s+/g, ' ')
+  .trim()
+  .toLowerCase()
+  .replace(/^[\s"'\u201c\u201d\u2018\u2019]+|[\s"'\u201c\u201d\u2018\u2019]+$/g, '');
+
+// One string out of whatever the model put in the list: a string, or an object
+// like { text } / { content }.
+function assistGreetingText(v) {
+  if (typeof v === 'string') return v.trim();
+  if (v && typeof v === 'object') return String(v.text ?? v.content ?? v.greeting ?? v.message ?? v.value ?? '').trim();
+  return '';
+}
+
+// Same greeting twice (however the whitespace or quote marks differ) is one
+// greeting. First spelling wins.
+function dedupeGreetings(list) {
+  const seen = new Set();
+  const out = [];
+  (Array.isArray(list) ? list : []).forEach(v => {
+    const text = assistGreetingText(v);
+    const key = assistGreetingKey(text);
+    if (!key || seen.has(key)) return;
+    seen.add(key);
+    out.push(text);
+  });
+  return out;
+}
+
+function assistGreetingList(v) {
+  if (v === undefined || v === null) return [];
+  return dedupeGreetings(Array.isArray(v) ? v : [v]);
+}
+
+// Add what is new, keep what is there, and say what happened — the fix for
+// applying the same proposal twice and ending up with duplicate greetings.
+function mergeGreetings(existing, incoming) {
+  const have = (Array.isArray(existing) ? existing : []).map(g => String(g ?? '')).filter(g => g.trim());
+  const seen = new Set(have.map(assistGreetingKey));
+  const added = [];
+  let duplicates = 0;
+  dedupeGreetings(incoming).forEach(g => {
+    const key = assistGreetingKey(g);
+    if (seen.has(key)) { duplicates++; return; }
+    seen.add(key);
+    added.push(g);
+  });
+  return { list: [...have, ...added], added: added.length, duplicates };
+}
+
+// JSON.parse with the repairs models actually need: a stray fence, smart quotes,
+// trailing commas, and literal newlines inside strings.
+function assistParseJson(raw) {
+  let t = String(raw ?? '').trim();
+  if (!t) return null;
+  t = t.replace(/^```[\w +.-]*\s*/i, '').replace(/```\s*$/, '').trim();
+  const cleanups = [t, t.replace(/[\u201c\u201d]/g, '"').replace(/[\u2018\u2019]/g, "'").replace(/,\s*([}\]])/g, '$1')];
+  for (const attempt of cleanups) {
+    try { const v = JSON.parse(attempt); if (v && typeof v === 'object') return v; } catch {}
+  }
+  try {
+    const s = cleanups[1];
+    let out = '', inStr = false, esc = false;
+    for (let i = 0; i < s.length; i++) {
+      const c = s[i];
+      if (esc) { out += c; esc = false; continue; }
+      if (c === '\\') { out += c; esc = true; continue; }
+      if (c === '"') inStr = !inStr;
+      if (inStr && c === '\n') { out += '\\n'; continue; }
+      if (inStr && c === '\r') { out += '\\r'; continue; }
+      if (inStr && c === '\t') { out += '\\t'; continue; }
+      out += c;
+    }
+    const v = JSON.parse(out);
+    if (v && typeof v === 'object') return v;
+  } catch {}
+  return null;
+}
+
+// Every ``` block, including a last one still missing its closing fence.
+function assistFencedBlocks(text) {
+  const t = String(text ?? '');
+  const out = [];
+  const re = /```[ \t]*([A-Za-z0-9_ +.-]*)[ \t]*\r?\n?([\s\S]*?)(?:```|$)/g;
+  let m;
+  while ((m = re.exec(t)) !== null) {
+    if (!m[0]) { re.lastIndex++; continue; }
+    const body = m[2] || '';
+    out.push({
+      start: m.index,
+      end: m.index + m[0].length,
+      lang: (m[1] || '').trim().toLowerCase(),
+      body,
+      closed: m[0].length > 3 && m[0].trimEnd().endsWith('```'),
+    });
+    if (re.lastIndex === m.index) re.lastIndex++;
+  }
+  return out;
+}
+
+// Top-level { ... } objects in the prose, in order.
+function assistJsonObjects(text) {
+  const t = String(text ?? '');
+  const found = [];
+  let depth = 0, start = -1, inStr = false, esc = false;
+  for (let i = 0; i < t.length; i++) {
+    const c = t[i];
+    if (esc) { esc = false; continue; }
+    if (c === '\\') { esc = true; continue; }
+    if (c === '"') { inStr = !inStr; continue; }
+    if (inStr) continue;
+    if (c === '{') { if (!depth) start = i; depth++; }
+    else if (c === '}') {
+      if (!depth) continue;
+      depth--;
+      if (!depth && start >= 0) { found.push({ start, end: i + 1, raw: t.slice(start, i + 1) }); start = -1; }
+    }
+  }
+  return found;
+}
+
+function assistEditsFromObject(obj) {
+  const edits = {};
+  Object.entries(obj && typeof obj === 'object' ? obj : {}).forEach(([k, v]) => {
+    const field = assistFieldKey(k);
+    if (!field) return;
+    if (field === 'alternateGreetings') {
+      const arr = assistGreetingList(v);
+      if (arr.length) edits.alternateGreetings = dedupeGreetings([...(edits.alternateGreetings || []), ...arr]);
+    } else if (typeof v === 'string' && v.trim()) {
+      edits[field] = v.trim();
+    } else if (Array.isArray(v) && v.every(x => typeof x === 'string')) {
+      // Asked for a string, handed a list of paragraphs — rejoin it.
+      const joined = v.map(x => x.trim()).filter(Boolean).join('\n\n');
+      if (joined) edits[field] = joined;
+    }
+  });
+  return edits;
+}
+
+// Split a reply into the prose to show and the field edits to offer.
+// `unreadable` means an edit block was there but no JSON could be recovered
+// from it — the UI says so instead of silently applying nothing.
+function parseAssistEdits(text) {
+  const source = String(text ?? '');
+  const edits = {};
+  const consumed = [];
+  let unreadable = false;
+
+  const take = obj => {
+    const e = assistEditsFromObject(obj);
+    const keys = Object.keys(e);
+    if (!keys.length) return false;
+    keys.forEach(k => {
+      edits[k] = k === 'alternateGreetings'
+        ? dedupeGreetings([...(edits[k] || []), ...e[k]])
+        : e[k];
+    });
+    return true;
+  };
+
+  const blocks = assistFencedBlocks(source);
+  blocks.forEach(b => {
+    const looksJson = /^\s*\{/.test(b.body) || /edit|json/.test(b.lang);
+    if (!looksJson) return;
+    const obj = assistParseJson(b.body);
+    if (obj) {
+      if (take(obj)) consumed.push(b);
+      else if (!b.closed) { unreadable = true; consumed.push(b); }
+    } else {
+      unreadable = true;
+      consumed.push(b);
+    }
+  });
+
+  // No usable block? The model may have skipped the fence entirely — read a
+  // bare JSON object from the prose (the last one wins, since that is the one
+  // written for the user rather than an example quoted earlier).
+  if (!Object.keys(edits).length) {
+    const free = assistJsonObjects(source)
+      .filter(o => !consumed.some(c => o.start >= c.start && o.end <= c.end));
+    for (let i = free.length - 1; i >= 0; i--) {
+      const obj = assistParseJson(free[i].raw);
+      if (obj && take(obj)) { consumed.push(free[i]); break; }
+    }
+  }
+
+  let clean = source;
+  [...consumed].sort((a, b) => b.start - a.start).forEach(c => {
+    clean = clean.slice(0, c.start) + clean.slice(c.end);
+  });
+  clean = clean.replace(/\n{3,}/g, '\n\n').trim();
+  return { clean, edits: Object.keys(edits).length ? edits : null, unreadable };
+}
+
+// Hide a half-streamed edit block so the user never watches JSON type itself
+// out. Complete blocks are dropped; an unterminated trailing fence is cut from
+// its opening so the reply just stops at the prose.
+function stripAssistEditStream(text) {
+  let t = String(text ?? '').replace(/```[ \t]*([A-Za-z0-9_ +.-]*)[ \t]*\r?\n?([\s\S]*?)```/g, (all, lang, body) => {
+    const l = String(lang || '').toLowerCase();
+    const json = /^\s*\{/.test(body || '');
+    if (json || /edit|json/.test(l)) return '';
+    return all;
+  });
+  // An odd number of fences means the reply is mid-block: cut its opener (and
+  // everything after it) so nothing half-written is shown.
+  const fences = (t.match(/```/g) || []).length;
+  if (fences % 2 === 1) t = t.slice(0, t.lastIndexOf('```'));
+  return t.replace(/\n{3,}/g, '\n\n').trimEnd();
+}
+/* ASSIST-EDITS-END */
+
 /* AI-ERRORS-START */
 // F9 — one generic toast for a missing key, a 401 and a 429 tells the user
 // nothing about what to do next. Classify the failure once and say it plainly.
@@ -4045,6 +4301,8 @@ Object.assign(window, {
   assistScopeFromDraft, assistScopeSplice, assistTonePresets, assistToneHint,
   assistDiff, assistDiffStats, assistCleanText, assistStreamText,
   summaryFold, summaryUndo, summaryUndoable, summaryUndoCount,
+  parseAssistEdits, stripAssistEditStream, assistFieldKey, assistEditsFromObject,
+  dedupeGreetings, mergeGreetings, ASSIST_EDIT_LABELS,
   assistSelectionIn, assistMessageTarget, assistTargetSplice,
   groupContinueSpeaker,
   assistFeedbackAdd, assistFeedbackBlock, AUDIT_FIELDS, auditCardPrompt, normalizeAuditFindings,

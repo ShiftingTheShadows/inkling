@@ -5,6 +5,8 @@ const { AppCtx, S, genId, charBg, charFg, GistSync, RailwaySync, SyncCrypto, nor
   callAI, compressImage, uploadImage, CHANGELOG, testProvider,
   assistFeedbackAdd, assistFeedbackBlock, classifyAIError, auditCardPrompt, normalizeAuditFindings,
   partialJsonFields, utilitySettings, AssistDiffView } = window;
+// ASSIST-EDITS region: the tolerant edit-block reader and the greeting merge.
+const { parseAssistEdits, stripAssistEditStream, mergeGreetings, dedupeGreetings, ASSIST_EDIT_LABELS } = window;
 
 // Shared stroke-icon set for the command palette — same visual language as the
 // topbar/sidebar icon buttons, instead of mismatched ASCII/unicode/emoji glyphs.
@@ -1292,43 +1294,43 @@ function CharAIAssist({ form, setForm, onClose, chatMsgs = [], setChatMsgs = () 
   const chatBodyRef = useRef(null);
 
   // Fields the assistant may edit directly (name + the generatable fields).
-  const EDITABLE = { name: 'Name', ...fieldLabels };
-
-  // The assistant drops proposed field text in a ```edit {json} ``` block at
-  // the end of a reply. Pull it out: `clean` is the prose to show, `edits` is
-  // the applyable map (validated to known fields; alternateGreetings → array).
-  const parseAssistEdits = text => {
-    const m = String(text || '').match(/```edit\s*([\s\S]*?)```/i);
-    if (!m) return { clean: String(text || ''), edits: null };
-    const clean = String(text).replace(m[0], '').trim();
-    const obj = robustParseJSON(m[1].trim());
-    if (!obj || typeof obj !== 'object') return { clean, edits: null };
-    const edits = {};
-    Object.entries(obj).forEach(([k, v]) => {
-      if (k === 'alternateGreetings') {
-        const arr = Array.isArray(v) ? v.map(x => String(x || '').trim()).filter(Boolean) : [];
-        if (arr.length) edits[k] = arr;
-      } else if (EDITABLE[k] && typeof v === 'string' && v.trim()) {
-        edits[k] = v.trim();
-      }
-    });
-    return { clean, edits: Object.keys(edits).length ? edits : null };
-  };
+  // The reader lives in hmm-utils (ASSIST-EDITS region) so the review strip,
+  // the streaming stripper and the tests all follow the same rules.
+  const EDITABLE = ASSIST_EDIT_LABELS;
   // Hide the raw block while it streams so the user never sees JSON mid-reply.
-  const stripStreamingFence = text => String(text || '').replace(/```edit[\s\S]*$/i, '').trimEnd();
+  const stripStreamingFence = text => stripAssistEditStream(text);
 
+  // A proposal can be corrected in place before it is applied — the model's
+  // wording is a starting point, not a verdict.
+  const [editProp, setEditProp] = useState(null); // { index, field, text }
+
+  // Pull into the draft, never past itself: adding the same alternate greeting
+  // twice used to duplicate it, so applying is a merge that says what it did.
   const applyEdit = (field, value) => {
     // F8: remember what this field said before an AI edit overwrote it.
     pushUndo(field, form[field]);
-    setForm(f => {
-      if (field === 'alternateGreetings') {
-        const have = (Array.isArray(f.alternateGreetings) ? f.alternateGreetings : []).filter(x => (x || '').trim());
-        const add = (Array.isArray(value) ? value : [value]).filter(x => (x || '').trim());
-        return { ...f, alternateGreetings: [...have, ...add] };
+    if (field === 'alternateGreetings') {
+      const incoming = Array.isArray(value) ? value : [value];
+      const merged = mergeGreetings(form.alternateGreetings, incoming);
+      if (!merged.added) {
+        ctx.addToast(merged.duplicates ? `Already there — nothing added (${merged.duplicates} duplicate${merged.duplicates === 1 ? '' : 's'})` : 'No greeting text to add', 'warning');
+        return;
       }
-      return { ...f, [field]: value };
-    });
+      setForm(f => ({ ...f, alternateGreetings: mergeGreetings(f.alternateGreetings, incoming).list }));
+      ctx.addToast(`${merged.added} greeting${merged.added === 1 ? '' : 's'} added${merged.duplicates ? ` · ${merged.duplicates} already there` : ''}`, 'success');
+      return;
+    }
+    setForm(f => ({ ...f, [field]: value }));
     ctx.addToast(`${EDITABLE[field] || field} updated`, 'success');
+  };
+
+  // The other half of the duplicate-greeting fix: swap the list instead of
+  // adding to it, still without repeating an entry.
+  const replaceGreetings = value => {
+    pushUndo('alternateGreetings', form.alternateGreetings);
+    const list = dedupeGreetings(Array.isArray(value) ? value : [value]);
+    setForm(f => ({ ...f, alternateGreetings: list }));
+    ctx.addToast(`Alt greetings replaced · ${list.length}`, 'success');
   };
   const applyAllEdits = edits => { Object.entries(edits).forEach(([k, v]) => applyEdit(k, v)); };
 
@@ -1412,7 +1414,8 @@ function CharAIAssist({ form, setForm, onClose, chatMsgs = [], setChatMsgs = () 
       // Non-streaming providers never call onChunk — fall back to the return.
       const finalText = acc.trim() ? acc : (typeof result === 'string' ? result.trim() : '');
       const stopped = signal.aborted;
-      const { clean, edits } = parseAssistEdits(finalText);
+      const { clean, edits, unreadable } = parseAssistEdits(finalText);
+      if (unreadable && !edits) ctx.addToast('That reply had an edit block I could not read — tell the assistant to resend just the fields', 'warning');
       const body = clean || (stopped ? '⏹ Stopped before anything came back.' : '(no response — try again)');
       const done = [...base, { role: 'assistant', content: body, ...(edits ? { edits } : {}), ...(stopped ? { stopped: true } : {}) }];
       setChatMsgs(done); persistChat(done);
@@ -2003,12 +2006,39 @@ EDIT RULES — this is an edit, not a rewrite:
                     <div key={k} className="assist-edit-block">
                       <div className="assist-edit-block-head">
                         <span className="assist-edit-field">{EDITABLE[k] || k}{k === 'alternateGreetings' ? ` · ${v.length}` : ''}</span>
+                        <button className="assist-edit-chip" onClick={() => setEditProp({ index: i, field: k, text: Array.isArray(v) ? v.join('\n\n') : v })}
+                          title="Fix the wording yourself before applying">✎ EDIT</button>
+                        {k === 'alternateGreetings' && (
+                          <button className="assist-edit-chip" onClick={() => { replaceGreetings(v); resolveEdits(i, [k]); }}
+                            title="Replace the greetings you have with these">REPLACE</button>
+                        )}
                         <button className="assist-edit-chip apply" onClick={() => applyAndResolve(i, k, v)}>APPLY</button>
                       </div>
-                      <AssistDiffView
-                        base={fieldValText(k, form[k])}
-                        next={Array.isArray(v) ? v.join('\n\n') : v}
-                      />
+                      {editProp && editProp.index === i && editProp.field === k ? (
+                        <div className="assist-edit-draft">
+                          <textarea
+                            className="form-textarea" rows={Array.isArray(v) ? 5 : 3} value={editProp.text} autoFocus
+                            onChange={e => setEditProp(p => ({ ...p, text: e.target.value }))}
+                          />
+                          <div className="assist-edit-draft-actions">
+                            <button className="btn-primary btn-sm" onClick={() => {
+                              const values = Array.isArray(v)
+                                ? editProp.text.split(/\n{2,}/).map(x => x.trim()).filter(Boolean)
+                                : editProp.text.trim();
+                              if (!values || (Array.isArray(values) && !values.length)) { ctx.addToast('Nothing to apply', 'warning'); return; }
+                              applyAndResolve(i, k, values);
+                              setEditProp(null);
+                            }}>APPLY EDITED</button>
+                            <button className="btn-secondary btn-sm" onClick={() => setEditProp(null)}>CANCEL</button>
+                          </div>
+                          {Array.isArray(v) && <div className="assist-edit-draft-hint">Separate greetings with a blank line.</div>}
+                        </div>
+                      ) : (
+                        <AssistDiffView
+                          base={fieldValText(k, form[k])}
+                          next={Array.isArray(v) ? v.join('\n\n') : v}
+                        />
+                      )}
                     </div>
                   ))}
                 </div>
