@@ -314,6 +314,20 @@ user had typed.
   and the assist UI as a bottom sheet on narrow screens. *(M)*
 - **G15.** **Avatar crop and fallback.** Pan/zoom crop on upload and an initials fallback
   when an image fails to load. *(S)*
+- **G17 — done.** **Per-chat facts ledger.** A short list of things the story must keep true,
+  reached from the chat header menu (Facts & Continuity, with a count). Facts are scoped to one
+  chat under `hmm_facts_<chatId>` and written through `S.facts`/`S.saveFacts`, deliberately
+  device-local like a draft: they are prompt material for this conversation, not part of the
+  character record, so they are excluded from the auto-sync push and deleted with the character
+  in `deleteCharData`. Add, edit and delete are pure helpers (`addFact`, `updateFact`,
+  `deleteFact`) capped at 60 facts and 240 characters each, and editing a fact to nothing
+  deletes it. `factsPromptBlock` renders them as a `[CHAT FACTS — established, keep consistent]`
+  block that `buildSystemPrompt` appends to every roleplay prompt — group turns pass the
+  group's ledger explicitly, because their prompt is built for a member — and `storySoFarPrompt`
+  prepends the same block to the recap, so a recorded detail is honoured in both places. The
+  panel reuses the chapters modal styling and the utility-model error classifier. Guarded by
+  `test/facts.test.js`, and the request payload was verified in the preview: the `/api/anthropic`
+  body's system prompt carried the recorded fact while a deleted one was gone. *(M)*
 - **G16 — done.** **Scene chapters and story so far.** `buildChapters` slices the transcript
   at explicit scene breaks (`---`, `***`, `___`) and, where the writer never used one, every
   twelve turns, skipping any cut that would leave a one- or two-message chapter so the list

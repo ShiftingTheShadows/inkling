@@ -95,7 +95,7 @@ const __get = (k, fb) => __mem.has(k) ? __mem.get(k) : fb;
 // so writing them shouldn't schedule an auto-sync push (see hmm-app.jsx).
 // Drafts and the automatic restore point are device-local and not part of the
 // sync payload, so writing them must not schedule an auto-sync push.
-const __notifyDataChange = k => { if (!k.startsWith('hmm_draft_') && !k.startsWith('hmm_snapshot_') && k !== 'hmm_textbox_font' && window.__hmmOnDataChange) window.__hmmOnDataChange(); };
+const __notifyDataChange = k => { if (!k.startsWith('hmm_draft_') && !k.startsWith('hmm_facts_') && !k.startsWith('hmm_snapshot_') && k !== 'hmm_textbox_font' && window.__hmmOnDataChange) window.__hmmOnDataChange(); };
 const __set = (k, v) => { __mem.set(k, v); __idbPut(k, v); __notifyDataChange(k); };
 // F36: chat summaries are derived state - writing one is not a data change, or
 // every message save would queue a second auto-sync push for data the payload
@@ -491,6 +491,15 @@ const S = {
   saveAssistFeedback: (id, v) => (v && v.length)
     ? __set(`hmm_assist_fb_${id}`, v)
     : (__mem.delete(`hmm_assist_fb_${id}`), __idbDel(`hmm_assist_fb_${id}`), __notifyDataChange(`hmm_assist_fb_${id}`)),
+  // G17: the per-chat facts ledger. Device-local like a draft — it is prompt
+  // material for this conversation, not part of the character record.
+  facts: id => (id ? __get(`hmm_facts_${id}`, []) : []),
+  saveFacts: (id, v) => {
+    if (!id) return false;
+    if (Array.isArray(v) && v.length) { __set(`hmm_facts_${id}`, v); return true; }
+    __mem.delete(`hmm_facts_${id}`); __idbDel(`hmm_facts_${id}`);
+    return true;
+  },
   draft: id => __get(`hmm_draft_${id}`, ''),
   saveDraft: (id, v) => v ? __set(`hmm_draft_${id}`, v) : (__mem.delete(`hmm_draft_${id}`), __idbDel(`hmm_draft_${id}`)),
   lorebook: () => __get('hmm_lorebook', []),
@@ -510,8 +519,8 @@ const S = {
   },
   saveScripts: v => __set('hmm_scripts', v),
   deleteCharData: id => {
-    __mem.delete(`hmm_chat_${id}`); __mem.delete(`hmm_hist_${id}`); __mem.delete(`hmm_draft_${id}`); __mem.delete(`hmm_assist_${id}`); __mem.delete(`hmm_assist_fb_${id}`);
-    __idbDel(`hmm_chat_${id}`); __idbDel(`hmm_hist_${id}`); __idbDel(`hmm_draft_${id}`); __idbDel(`hmm_assist_${id}`); __idbDel(`hmm_assist_fb_${id}`);
+    __mem.delete(`hmm_chat_${id}`); __mem.delete(`hmm_hist_${id}`); __mem.delete(`hmm_draft_${id}`); __mem.delete(`hmm_assist_${id}`); __mem.delete(`hmm_assist_fb_${id}`); __mem.delete(`hmm_facts_${id}`);
+    __idbDel(`hmm_chat_${id}`); __idbDel(`hmm_hist_${id}`); __idbDel(`hmm_draft_${id}`); __idbDel(`hmm_assist_${id}`); __idbDel(`hmm_assist_fb_${id}`); __idbDel(`hmm_facts_${id}`);
     __chatOnDisk.delete(id); __chatLoaded.delete(id);
     const meta = { ...(__get('hmm_chat_meta', {}) || {}) };
     if (id in meta) { delete meta[id]; __setQuiet('hmm_chat_meta', meta); }
@@ -690,6 +699,7 @@ const CHANGELOG = [
       'New: Story So Far. One button recaps everything played — where the characters are, what has happened, and what is still hanging — or recaps only up to the end of a chosen chapter. The recap can be copied or dropped straight into the composer to hand to the model as context.',
       'New: Settings is split into tabs — MODEL & KEYS, BEHAVIOR, SEARCH & KEYS, IMAGE HOST, APPEARANCE and DATA — with a search box that filters across all of them, instead of one long scroll.',
       'New: the image-host and web-search API keys are editable in Settings and saved on this device, instead of being reachable only by editing saved data. Tavily and Brave live under SEARCH & KEYS, the image host endpoint and key under IMAGE HOST.',
+      'New: a facts ledger for each chat. Record the things a long story must not forget — a scar, a promise, a name, a debt — from More actions → Facts & Continuity, and edit or delete them at any time. They are saved with the chat (so they survive a reload and never leak into another character), and they are sent to the model with every reply and folded into the Story So Far recap.',
     ],
   },
   {
@@ -1806,8 +1816,13 @@ function substituteMacros(text, char, settings) {
 }
 
 // ── System prompt builder ─────────────────────────────────────────
-function buildSystemPrompt(char, settings, messages = []) {
+function buildSystemPrompt(char, settings, messages = [], facts = null) {
   char = runAdvancedScripts(char, settings, messages);
+  // G17: the chat's facts ledger rides in every roleplay prompt. `facts` is
+  // passed explicitly for group turns (built for a member, keyed by the group);
+  // otherwise the conversation's own ledger is read.
+  const chatFacts = facts != null ? facts : (typeof S.facts === 'function' ? S.facts(char?.id) : []);
+  const factsBlock = typeof factsPromptBlock === 'function' ? factsPromptBlock(chatFacts) : '';
   const lore = getMatchedLoreEntries(messages, char);
   const pinnedMsgs = (messages || []).filter(m => m.pinned);
   const m = t => substituteMacros(t, char, settings);
@@ -1843,6 +1858,7 @@ function buildSystemPrompt(char, settings, messages = []) {
       const t = typeof m2.content === 'string' ? m2.content : m2.content?.find?.(c=>c.type==='text')?.text||'';
       return `${m2.role === 'user' ? (settings?.activePersona?.name||'You') : char.name}: ${t}`;
     }).join('\n')}`,
+    factsBlock || null,
     `Stay in character as ${char.name}. Use *asterisks* for actions/narration. Be engaging, vivid, and responsive.`,
     `When you see a message starting with [NARRATOR:], treat it as an omniscient narrator setting the scene — respond accordingly.`,
     settings?.assistStyleGuidelines?.trim() && `[STYLE GUIDELINES — apply to every response]\n${m(settings.assistStyleGuidelines.trim())}`,
@@ -3610,7 +3626,15 @@ function chapterOfMessage(chapters = [], msgId = '') {
 
 // The recap is context, not decoration: it says where the scene stands and what
 // is still hanging, so the writer (or the model) can pick it back up.
-function storySoFarPrompt({ char = {}, persona = {}, messages = [], scope = '' } = {}) {
+function storySoFarPrompt({ char = {}, persona = {}, messages = [], scope = '', facts = [] } = {}) {
+  // The facts the writer recorded are the ones the recap must not contradict.
+  // Built inline (rather than via factsPromptBlock) so this region stays
+  // self-contained — test/harness.js evaluates regions in isolation.
+  const factLines = (Array.isArray(facts) ? facts : [])
+    .map(f => String((f && f.text) || '').replace(/\s+/g, ' ').trim().slice(0, 240))
+    .filter(Boolean)
+    .slice(0, 40);
+  const factsBlock = factLines.length ? `[CHAT FACTS — established, keep consistent]\n${factLines.map(t => `- ${t}`).join('\n')}` : '';
   const lines = [];
   let budget = 14000;
   (Array.isArray(messages) ? messages : []).filter(m => m && !m.isSummary).forEach(m => {
@@ -3624,7 +3648,7 @@ function storySoFarPrompt({ char = {}, persona = {}, messages = [], scope = '' }
   });
   return {
     system: `You write the "story so far" recap of a roleplay. Keep it useful to the writer who is picking the scene back up: what has happened, where the characters are now, and what is still unresolved. Write in past tense, third person, naming the characters. Return ONLY the recap as plain prose — one short paragraph of 3-5 sentences, then a line starting "OPEN THREADS:" with at most five short items separated by semicolons. No headings, no code fences, no commentary.`,
-    user: `${scope ? `THIS RECAP COVERS: ${scope}\n\n` : ''}CHARACTER: ${char.name || 'Unnamed'}\n${persona.name ? `PLAYED BY: ${persona.name}\n` : ''}\nSTORY SO FAR (oldest first)\n${lines.join('\n') || '(nothing has been played yet)'}`,
+    user: `${scope ? `THIS RECAP COVERS: ${scope}\n\n` : ''}CHARACTER: ${char.name || 'Unnamed'}\n${persona.name ? `PLAYED BY: ${persona.name}\n` : ''}\n${factsBlock ? `${factsBlock}\n\n` : ''}STORY SO FAR (oldest first)\n${lines.join('\n') || '(nothing has been played yet)'}`,
   };
 }
 
@@ -3637,6 +3661,65 @@ function normalizeStoryRecap(raw) {
   return text.length > 4000 ? text.slice(0, 4000).trimEnd() + '…' : text;
 }
 /* CHAPTERS-END */
+
+/* FACTS-START */
+// G17 — a long story forgets. The ledger is a short per-chat list of things
+// that must stay true: a scar, a promise, a name, a debt. It rides in the
+// system prompt of every reply, so a detail recorded once keeps being honoured.
+const FACTS_MAX = 60;
+const FACTS_PROMPT_MAX = 40;
+const FACT_TEXT_MAX = 240;
+
+function factText(text) {
+  return String(text == null ? '' : text).replace(/\s+/g, ' ').trim().slice(0, FACT_TEXT_MAX);
+}
+
+function addFact(list, text, id) {
+  const clean = factText(text);
+  const facts = Array.isArray(list) ? list.filter(f => f && typeof f === 'object') : [];
+  if (!clean) return facts;
+  // Recording the same fact twice helps nobody.
+  if (facts.some(f => factText(f.text).toLowerCase() === clean.toLowerCase())) return facts;
+  const fact = {
+    id: (typeof id === 'string' && id) || `f${Date.now().toString(36)}${Math.random().toString(36).slice(2, 7)}`,
+    text: clean,
+    at: new Date().toISOString(),
+  };
+  return [...facts, fact].slice(-FACTS_MAX);
+}
+
+// Editing a fact to nothing deletes it, which is what the SAVE button implies.
+function updateFact(list, id, text) {
+  const facts = Array.isArray(list) ? list.filter(f => f && typeof f === 'object') : [];
+  if (!facts.some(f => f.id === id)) return facts;
+  const clean = factText(text);
+  if (!clean) return facts.filter(f => f.id !== id);
+  return facts.map(f => (f.id === id ? { ...f, text: clean, at: new Date().toISOString() } : f));
+}
+
+function deleteFact(list, id) {
+  const facts = Array.isArray(list) ? list.filter(f => f && typeof f === 'object') : [];
+  return facts.filter(f => f.id !== id);
+}
+
+// The block that goes into the system prompt. Empty when there is nothing to
+// say, so chats without facts send exactly the prompt they always did.
+function factsPromptBlock(facts = []) {
+  const clean = [];
+  const seen = new Set();
+  for (const f of (Array.isArray(facts) ? facts : [])) {
+    const text = factText(f && f.text);
+    if (!text) continue;
+    const key = text.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    clean.push(text);
+    if (clean.length >= FACTS_PROMPT_MAX) break;
+  }
+  if (!clean.length) return '';
+  return `[CHAT FACTS — established, keep consistent]\n${clean.map(t => `- ${t}`).join('\n')}`;
+}
+/* FACTS-END */
 
 /* AI-ERRORS-START */
 // F9 — one generic toast for a missing key, a 401 and a 429 tells the user
@@ -3714,6 +3797,7 @@ Object.assign(window, {
   FRAGMENT_TONES, fragmentToneHint, fragmentPrompt, fragmentSplice,
   sceneBeats, classifyAIError, partialJsonFields,
   CHAPTER_TURNS, buildChapters, chapterOfMessage, storySoFarPrompt, normalizeStoryRecap, isChapterBreak,
+  FACTS_MAX, FACT_TEXT_MAX, factText, addFact, updateFact, deleteFact, factsPromptBlock,
   chatToMarkdown, chatToJson, chatToHtml, chatExportRows, trashExpired,
   parseOpenAIUsage, parseAnthropicUsage, mergeUsage, contextTokensFromMessages,
   resolveContextLength, contextMeter, modelContextLength,

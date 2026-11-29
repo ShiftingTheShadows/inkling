@@ -7,7 +7,8 @@ const { AppCtx, S, genId, estimateTokens, contextTokensFromMessages, modelContex
   nextGroupSpeaker, parseDirectorChoice, normalizeGroupReplies, formatTime, renderMarkdown, renderChatMarkdown, charBg, charFg, callAI, buildSystemPrompt, summarizeMessages, compressImage, downloadCharJson, downloadCharPng, avatarPx, providerProfile, shouldAutoSummarize, utilitySettings, chatToMarkdown, chatToJson, chatToHtml,
   sceneBeats, distillChatPrompt, normalizeDistilledFields, auditDriftPrompt, normalizeDriftFindings,
   fragmentPrompt, fragmentSplice, fragmentToneHint, classifyAIError,
-  buildChapters, storySoFarPrompt, normalizeStoryRecap } = window;
+  buildChapters, storySoFarPrompt, normalizeStoryRecap,
+  addFact, updateFact, deleteFact } = window;
 const { CharAvatar, Textbox } = window;
 
 function UserAvatar({ persona, size = 32 }) {
@@ -505,7 +506,8 @@ function ChatView() {
     .filter(m => m.content);
 
   const groupSystem = (speaker, baseMsgs) =>
-    buildSystemPrompt(speaker, aiSettings(), baseMsgs) +
+    // The facts ledger belongs to the group chat, not to the member speaking.
+    buildSystemPrompt(speaker, aiSettings(), baseMsgs, S.facts(char.id)) +
     `\n\n[GROUP SCENE]\nThis is a group roleplay with several characters. Also present:\n` +
     members.filter(m => m.id !== speaker.id)
       .map(m => `- ${m.name}: ${(m.personality || m.description || '').replace(/\s+/g, ' ').slice(0, 140)}`)
@@ -635,6 +637,11 @@ function ChatView() {
   const [chaptersOpen, setChaptersOpen] = useState(false);
   const [story, setStory] = useState(null); // {busy,error,text,scope}
   const [currentChapter, setCurrentChapter] = useState(0);
+  // G17: the per-chat facts ledger.
+  const [factsOpen, setFactsOpen] = useState(false);
+  const [facts, setFacts] = useState(() => (char?.id ? S.facts(char.id) : []));
+  const [factDraft, setFactDraft] = useState('');
+  const [editingFact, setEditingFact] = useState(null); // {id, text}
   const [distill, setDistill] = useState(null); // {busy,error,fields}
   const [voiceCheck, setVoiceCheck] = useState(null); // {busy,error,findings}
   const personas = ctx.personas;
@@ -692,6 +699,11 @@ function ChatView() {
     setSearchQ('');
     setShowVarPanel(false);
     setAssistReview(null);
+    // Facts are per chat: switching characters must never carry them across.
+    setFacts(char?.id ? S.facts(char.id) : []);
+    setFactDraft('');
+    setEditingFact(null);
+    setFactsOpen(false);
   }, [char?.id]);
 
   // Grow the composer to fit a restored draft once it actually lands in the
@@ -1532,6 +1544,24 @@ function ChatView() {
     }
   };
 
+  // G17: every write goes through here, so the panel and storage cannot drift.
+  const persistFacts = next => {
+    setFacts(next);
+    S.saveFacts(char.id, next);
+  };
+  const addFactNow = () => {
+    const text = factDraft.trim();
+    if (!text) return;
+    persistFacts(addFact(facts, text));
+    setFactDraft('');
+  };
+  const saveFactEdit = () => {
+    if (!editingFact) return;
+    persistFacts(updateFact(facts, editingFact.id, editingFact.text));
+    setEditingFact(null);
+  };
+  const removeFactNow = id => persistFacts(deleteFact(facts, id));
+
   // G16: the recap of everything played, or of everything up to one chapter.
   const runStorySoFar = async chapterIndex => {
     if (story?.busy) return;
@@ -1541,7 +1571,7 @@ function ChatView() {
     const scope = ch ? ch.title : '';
     setStory({ busy: true, error: '', text: '', scope });
     try {
-      const { system, user } = storySoFarPrompt({ char, persona: activePersona, messages: list, scope });
+      const { system, user } = storySoFarPrompt({ char, persona: activePersona, messages: list, scope, facts });
       const out = await callAI([{ role: 'user', content: user }],
         { name: 'Recap', description: '', personality: '', scenario: '', firstMessage: '', exampleDialogues: '', systemPrompt: '' },
         utilitySettings({ ...settings, temperature: 0.5 }), null, { system });
@@ -1609,6 +1639,9 @@ function ChatView() {
                   {headerMenuItem('Present Mode',
                     <svg width="14" height="14" viewBox="0 0 24 24" fill="none"><rect x="2" y="4" width="20" height="16" stroke="currentColor" strokeWidth="2"/><path d="M10 9L15 12L10 15V9Z" fill="currentColor"/></svg>,
                     () => setPresent(true))}
+                  {headerMenuItem(`Facts & Continuity${facts.length ? ` (${facts.length})` : ''}`,
+                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none"><path d="M5 4H16L19 7V20H5V4Z" stroke="currentColor" strokeWidth="2" strokeLinejoin="round"/><path d="M8 9H16M8 13H16M8 17H12" stroke="currentColor" strokeWidth="2" strokeLinecap="round"/></svg>,
+                    () => setFactsOpen(true))}
                   {headerMenuItem('Chapters & Story So Far',
                     <svg width="14" height="14" viewBox="0 0 24 24" fill="none"><path d="M4 4H9C10.7 4 12 5.3 12 7V20C12 18.3 10.7 17 9 17H4V4Z" stroke="currentColor" strokeWidth="2" strokeLinejoin="round"/><path d="M20 4H15C13.3 4 12 5.3 12 7V20C12 18.3 13.3 17 15 17H20V4Z" stroke="currentColor" strokeWidth="2" strokeLinejoin="round"/></svg>,
                     () => setChaptersOpen(true))}
@@ -1780,6 +1813,62 @@ function ChatView() {
                   {(b.who || (b.charId ? memberName(b.charId) : '')) && <span className="scene-who">{b.who || memberName(b.charId)}</span>}
                 </button>
               ))}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* G17: the per-chat facts ledger */}
+      {factsOpen && (
+        <div className="modal-overlay" onClick={e => e.target === e.currentTarget && setFactsOpen(false)}>
+          <div className="modal" style={{ maxWidth: 560, width: '92vw' }} role="dialog" aria-modal="true" aria-label="Chat facts">
+            <div className="modal-header">
+              <span className="modal-title">CHAT FACTS</span>
+              <button className="modal-close" onClick={() => setFactsOpen(false)}>×</button>
+            </div>
+            <div className="modal-body chat-tool-body">
+              <div className="chat-tool-muted">What this story must not forget — a scar, a promise, a name. These go to the model with every reply and into the story-so-far recap.</div>
+              <div className="fact-add">
+                <input
+                  className="form-input"
+                  placeholder="e.g. Mira has a burn across her left hand"
+                  value={factDraft}
+                  onChange={e => setFactDraft(e.target.value)}
+                  onKeyDown={e => { if (e.key === 'Enter') { e.preventDefault(); addFactNow(); } }}
+                />
+                <button className="btn-primary btn-sm" onClick={addFactNow} disabled={!factDraft.trim()}>ADD</button>
+              </div>
+              {facts.length === 0 && <div className="chat-tool-muted">No facts recorded yet.</div>}
+              <div className="fact-list">
+                {facts.map(f => (
+                  <div key={f.id} className="fact-row">
+                    {editingFact?.id === f.id ? (
+                      <>
+                        <textarea
+                          className="form-textarea" rows={2} autoFocus value={editingFact.text}
+                          onChange={e => setEditingFact({ ...editingFact, text: e.target.value })}
+                          onKeyDown={e => {
+                            if (e.key === 'Escape') setEditingFact(null);
+                            if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); saveFactEdit(); }
+                          }}
+                        />
+                        <div className="fact-actions">
+                          <button className="btn-secondary btn-sm" onClick={() => setEditingFact(null)}>CANCEL</button>
+                          <button className="btn-primary btn-sm" onClick={saveFactEdit}>SAVE</button>
+                        </div>
+                      </>
+                    ) : (
+                      <>
+                        <button type="button" className="fact-text" onClick={() => setEditingFact({ id: f.id, text: f.text })} title="Click to edit">{f.text}</button>
+                        <div className="fact-actions">
+                          <button className="btn-secondary btn-sm" onClick={() => setEditingFact({ id: f.id, text: f.text })}>EDIT</button>
+                          <button className="btn-secondary btn-sm" onClick={() => removeFactNow(f.id)} title="Delete this fact">DELETE</button>
+                        </div>
+                      </>
+                    )}
+                  </div>
+                ))}
+              </div>
             </div>
           </div>
         </div>

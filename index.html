@@ -1139,6 +1139,16 @@ body.ui-modern .composer-beats-body .md-beat-speech {
 .chapter-story-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
 .chapter-story-actions { display: flex; gap: 6px; flex-wrap: wrap; }
 
+/* ── Chat facts ledger (G17) ── */
+.fact-add { display: flex; gap: 6px; align-items: center; }
+.fact-add .form-input { flex: 1; min-width: 0; }
+.fact-list { display: flex; flex-direction: column; }
+.fact-row { display: flex; flex-direction: column; gap: 5px; padding: 7px 0; border-bottom: 1px solid var(--border); }
+.fact-text { text-align: left; background: transparent; border: none; padding: 0; cursor: pointer; color: var(--text); font-family: var(--font); font-size: 12px; line-height: 1.6; }
+.fact-text:hover { color: var(--accent); }
+.fact-actions { display: flex; gap: 6px; flex-wrap: wrap; }
+.fact-row .form-textarea { min-height: 54px; }
+
 /* ── Assist: style memory, undo, audit, streaming fields (F1/F2/F8/F9) ── */
 .assist-undo-row { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; margin-bottom: 8px; }
 .assist-undo-label { font-size: 8.5px; letter-spacing: 0.1em; color: var(--text3); }
@@ -1505,6 +1515,9 @@ body.ui-modern .chapter-jump { border-radius: var(--ui-r-xs); }
 body.ui-modern .chapter-jump:hover { background: var(--surface2); }
 body.ui-modern .chapter-story { padding-top: 12px; }
 body.ui-modern .chapter-row .btn-secondary { border-radius: var(--ui-r-xs); }
+body.ui-modern .fact-row { border-bottom-color: var(--ui-line); }
+body.ui-modern .fact-add .form-input { border-radius: var(--ui-r-sm); }
+body.ui-modern .fact-row .btn-secondary, body.ui-modern .fact-add .btn-primary { border-radius: var(--ui-r-xs); }
 body.ui-modern .chat-tool-sev { border-radius: 999px; padding: 2px 7px; }
 body.ui-modern .msg-rewrite-row .btn-secondary, body.ui-modern .assist-review .btn-secondary { border-radius: var(--ui-r-xs); }
 body.ui-modern .statusbar { height: 26px; font-size: 9.5px; }
