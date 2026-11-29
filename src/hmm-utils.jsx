@@ -695,6 +695,8 @@ const CHANGELOG = [
     version: '2026-11-29',
     date: 'Nov 29, 2026',
     items: [
+      'New: the AI assist is a sidebar now. Open it from the sparkle in the chat header (or Ctrl+.), keep it open while you write, and pick write, enhance, continue or impersonate inside it instead of hunting for a popover. It streams as it thinks — you watch the suggestion arrive instead of waiting on a spinner — and STOP keeps whatever had already come through.',
+      'New: assist suggestions show as a real edit: additions in green, removals in red, unchanged prose left alone, with +n / −n word counts. The diff is computed from the plain text the model returns, so a suggestion cannot come out mangled because the model mis-formatted it; ACCEPT, TRY AGAIN (last three kept) and KEEP ORIGINAL still decide what touches your draft.',
       'New: chapters for long chats. The transcript is split at scene breaks (---) and, where there are none, every twelve turns, and each chapter is named after the first thing said in it. A slim header pinned to the top of the chat names the chapter you are reading and opens the list; a divider marks each new chapter inline, and clicking an entry jumps to where it starts.',
       'New: Story So Far. One button recaps everything played — where the characters are, what has happened, and what is still hanging — or recaps only up to the end of a chosen chapter. The recap can be copied or dropped straight into the composer to hand to the model as context.',
       'New: Settings is split into tabs — MODEL & KEYS, BEHAVIOR, SEARCH & KEYS, IMAGE HOST, APPEARANCE and DATA — with a search box that filters across all of them, instead of one long scroll.',
@@ -1926,9 +1928,14 @@ async function callAI(messages, char, settings, onChunk, opts = {}) {
       const timer = setTimeout(() => { timedOut = true; ctl.abort(); }, timeoutMs);
       const onAbort = () => ctl.abort();
       init.signal?.addEventListener('abort', onAbort, { once: true });
+      // G18: STOP has to keep working after the headers arrive. A streaming
+      // response is consumed long after this function returns, so the abort
+      // link must stay attached to the controller that owns the body —
+      // unhooking it in `finally` left a stopped assist streaming to the end.
+      let streamed = false;
       try {
         const resp = await fetch(url, { ...init, signal: ctl.signal });
-        if (resp.ok || attempt >= 2 || !(resp.status === 429 || resp.status >= 500)) return resp;
+        if (resp.ok || attempt >= 2 || !(resp.status === 429 || resp.status >= 500)) { streamed = true; return resp; }
       } catch (e) {
         // A stalled provider used to hang a turn forever; 90s without response
         // headers is long enough for any real model call.
@@ -1937,7 +1944,7 @@ async function callAI(messages, char, settings, onChunk, opts = {}) {
         if (attempt >= 2) throw e;
       } finally {
         clearTimeout(timer);
-        init.signal?.removeEventListener('abort', onAbort);
+        if (!streamed) init.signal?.removeEventListener('abort', onAbort);
       }
       await new Promise(resolve => setTimeout(resolve, 700 * 2 ** attempt));
     }
@@ -3300,6 +3307,135 @@ function assistScopeSplice(draft, scope, text) {
 }
 /* ASSIST-SCOPE-END */
 
+/* ASSIST-DIFF-START */
+// G18: the assist sidebar edits live. The model is only ever asked for the
+// replacement text — never for a patch — because models are unreliable at
+// emitting a diff in the right shape. The diff is computed here instead, and
+// recomputed on every streamed chunk, so the green additions and red removals
+// on screen are always the real change against the draft.
+//
+// Tokens are words and the whitespace between them: a word-level diff reads far
+// better than characters for prose, and whitespace tokens keep the rendered
+// text byte-identical to the suggestion when it is accepted.
+const ASSIST_DIFF_MAX_TOKENS = 600;
+const ASSIST_DIFF_MAX_CELLS = 400000;
+
+// Words, whitespace and punctuation in separate tokens. Splitting the trailing
+// period off a word is what keeps "…down." → "…down and says" from reading as
+// "down.down" in the diff.
+function assistTokenize(text) {
+  return String(text ?? '').match(/\s+|[^\s\p{L}\p{N}]+|[\p{L}\p{N}]+/gu) || [];
+}
+
+function assistCoarseDiff(base, next) {
+  const out = [];
+  if (base) out.push({ kind: 'del', text: base });
+  if (next) out.push({ kind: 'add', text: next });
+  return out;
+}
+
+function assistDiff(base, next) {
+  const a = String(base ?? '');
+  const b = String(next ?? '');
+  if (a === b) return a ? [{ kind: 'same', text: a }] : [];
+  if (!a) return b ? [{ kind: 'add', text: b }] : [];
+  if (!b) return [{ kind: 'del', text: a }];
+
+  const A = assistTokenize(a);
+  const B = assistTokenize(b);
+  if (!A.length || !B.length) return assistCoarseDiff(a, b);
+  if (A.length > ASSIST_DIFF_MAX_TOKENS || B.length > ASSIST_DIFF_MAX_TOKENS) return assistCoarseDiff(a, b);
+
+  // Streaming keeps its head, so match the shared prefix and suffix first and
+  // only diff the middle. That keeps a growing suggestion stable on screen and
+  // makes the usual "it just got longer" case almost free.
+  let p = 0;
+  while (p < A.length && p < B.length && A[p] === B[p]) p++;
+  let s = 0;
+  while (s < A.length - p && s < B.length - p && A[A.length - 1 - s] === B[B.length - 1 - s]) s++;
+
+  const midA = A.slice(p, A.length - s);
+  const midB = B.slice(p, B.length - s);
+  const n = midA.length;
+  const m = midB.length;
+  const ops = [];
+
+  if (!n) {
+    midB.forEach(t => ops.push({ kind: 'add', text: t }));
+  } else if (!m) {
+    midA.forEach(t => ops.push({ kind: 'del', text: t }));
+  } else if (n * m > ASSIST_DIFF_MAX_CELLS) {
+    // A paragraph against a paragraph is far inside the limit; a pasted novel
+    // is not, and a slow frame is worse than a coarse diff.
+    return assistCoarseDiff(a, b);
+  } else {
+    // dp[i][j] = length of the longest common subsequence of midA[i:] and
+    // midB[j:]; walking it forward then gives one canonical, readable diff.
+    const W = m + 1;
+    const dp = new Int32Array((n + 1) * W);
+    for (let i = n - 1; i >= 0; i--) {
+      for (let j = m - 1; j >= 0; j--) {
+        dp[i * W + j] = midA[i] === midB[j]
+          ? dp[(i + 1) * W + j + 1] + 1
+          : Math.max(dp[(i + 1) * W + j], dp[i * W + j + 1]);
+      }
+    }
+    let i = 0;
+    let j = 0;
+    while (i < n || j < m) {
+      if (i < n && j < m && midA[i] === midB[j]) { ops.push({ kind: 'same', text: midA[i] }); i++; j++; }
+      else if (j >= m || (i < n && dp[(i + 1) * W + j] >= dp[i * W + j + 1])) { ops.push({ kind: 'del', text: midA[i] }); i++; }
+      else { ops.push({ kind: 'add', text: midB[j] }); j++; }
+    }
+  }
+
+  const segs = [];
+  const push = (kind, text) => {
+    if (!text) return;
+    const last = segs[segs.length - 1];
+    if (last && last.kind === kind) last.text += text;
+    else segs.push({ kind, text });
+  };
+  if (p) push('same', A.slice(0, p).join(''));
+  ops.forEach(o => push(o.kind, o.text));
+  if (s) push('same', A.slice(A.length - s).join(''));
+  return segs;
+}
+
+// How much changed, in words — the +n / −n counters above the diff.
+function assistDiffStats(segments) {
+  let added = 0;
+  let removed = 0;
+  (Array.isArray(segments) ? segments : []).forEach(seg => {
+    if (!seg || !seg.text) return;
+    const words = String(seg.text).split(/\s+/).filter(Boolean).length;
+    if (seg.kind === 'add') added += words;
+    else if (seg.kind === 'del') removed += words;
+  });
+  return { added, removed };
+}
+
+// The final text of a suggestion, however the model wrapped it. Trimming a
+// fence and a pair of quotes is the last step of every assist, and doing it here
+// keeps the streamed preview and the accepted text identical.
+function assistCleanText(raw) {
+  let t = String(raw ?? '').trim();
+  t = t.replace(/^```[a-z]*\s*\n?/i, '').replace(/\n?```\s*$/i, '');
+  // One quote mark at each end, not every one: a line that ends in dialogue
+  // keeps its inner quotes.
+  t = t.replace(/^["“']/, '').replace(/["”']$/, '');
+  return t.trim();
+}
+
+// Mid-stream the tail is half a token: only the opening fence and a leading
+// quote are dropped, so the preview never flickers on an unclosed mark.
+function assistStreamText(raw) {
+  return String(raw ?? '')
+    .replace(/^\s*```[a-z]*\s*\n?/i, '')
+    .replace(/^\s*["“']/, '');
+}
+/* ASSIST-DIFF-END */
+
 /* GROUP-CONTINUE-START */
 // G3: continuing a group scene has to run as the member who wrote the line
 // being continued — the group record has no personality, scenario or examples
@@ -3789,8 +3925,9 @@ Object.assign(window, {
   formatTime, formatDate, renderMarkdown, renderChatMarkdown,
   charBg, charFg, buildSystemPrompt, substituteMacros, callAI, avatarPx,
   summarizeMessages, GistSync, RailwaySync, testProvider, providerProfile, generationExtras,
-  shouldAutoSummarize, utilitySettings, assistReviewNext, assistReviewText, assistReviewCycle,
+  shouldAutoSummarize, utilitySettings,   assistReviewNext, assistReviewText, assistReviewCycle,
   assistScopeFromDraft, assistScopeSplice, assistTonePresets, assistToneHint,
+  assistDiff, assistDiffStats, assistCleanText, assistStreamText,
   groupContinueSpeaker,
   assistFeedbackAdd, assistFeedbackBlock, AUDIT_FIELDS, auditCardPrompt, normalizeAuditFindings,
   auditDriftPrompt, normalizeDriftFindings, DISTILL_FIELDS, distillChatPrompt, normalizeDistilledFields,

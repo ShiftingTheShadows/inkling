@@ -3,6 +3,7 @@ const { useState, useContext, useEffect, useRef, useCallback } = React;
 const { AppCtx, S, genId, estimateTokens, contextTokensFromMessages, modelContextLength,
   assistReviewNext, assistReviewText, assistReviewCycle,
   assistScopeFromDraft, assistScopeSplice, assistTonePresets, assistToneHint,
+  assistDiff, assistDiffStats, assistCleanText, assistStreamText,
   groupContinueSpeaker,
   nextGroupSpeaker, parseDirectorChoice, normalizeGroupReplies, formatTime, renderMarkdown, renderChatMarkdown, charBg, charFg, callAI, buildSystemPrompt, summarizeMessages, compressImage, downloadCharJson, downloadCharPng, avatarPx, providerProfile, shouldAutoSummarize, utilitySettings, chatToMarkdown, chatToJson, chatToHtml,
   sceneBeats, distillChatPrompt, normalizeDistilledFields, auditDriftPrompt, normalizeDriftFindings,
@@ -10,6 +11,31 @@ const { AppCtx, S, genId, estimateTokens, contextTokensFromMessages, modelContex
   buildChapters, storySoFarPrompt, normalizeStoryRecap,
   addFact, updateFact, deleteFact } = window;
 const { CharAvatar, Textbox } = window;
+
+// G18: a suggestion rendered as an edit — additions in green, removals in red,
+// everything else left alone. The diff is computed here from plain replacement
+// text, so nothing depends on the model formatting a patch correctly.
+function AssistDiffView({ base, next }) {
+  const segs = assistDiff(base, next);
+  const { added, removed } = assistDiffStats(segs);
+  return (
+    <>
+      <div className="assist-diff-stats">
+        <span className="assist-diff-add">+{added}</span>
+        <span className="assist-diff-del">−{removed}</span>
+        <span className="assist-diff-mode">LIVE WORD DIFF</span>
+      </div>
+      <div className="assist-diff">
+        {segs.length === 0 && <span className="assist-diff-empty">Nothing to change yet</span>}
+        {segs.map((s, i) => s.kind === 'del'
+          ? <del key={i} className="ast-del">{s.text}</del>
+          : s.kind === 'add'
+            ? <ins key={i} className="ast-add">{s.text}</ins>
+            : <span key={i} className="ast-same">{s.text}</span>)}
+      </div>
+    </>
+  );
+}
 
 function UserAvatar({ persona, size = 32 }) {
   const name = persona?.name || 'You';
@@ -623,7 +649,11 @@ function ChatView() {
 
   const [showPersonaSwitcher, setShowPersonaSwitcher] = useState(false);
   const [aiAssisting, setAiAssisting] = useState(null); // 'write'|'enhance'|'continue'|'impersonate'
-  const [assistPopover, setAssistPopover] = useState(null); // {mode} when open
+  // G18: the assist is a docked sidebar now — always openable, streaming, and
+  // showing its suggestion as a real diff against the draft.
+  const [assistOpen, setAssistOpen] = useState(false);
+  const [assistMode, setAssistMode] = useState('write');
+  const [assistLive, setAssistLive] = useState(null); // {text, base} while streaming
   const [assistReview, setAssistReview] = useState(null); // {mode,direction,length,original,variants,index}
   const [assistDir, setAssistDir] = useState('');
   const [assistLen, setAssistLen] = useState('medium');
@@ -652,6 +682,10 @@ function ChatView() {
   const fileRef = useRef(null);
   const cameraRef = useRef(null);
   const regenInstrRef = useRef(null);
+  const assistAbort = useRef(null);
+  const assistBase = useRef('');
+  const assistRaf = useRef(0);
+  const assistPending = useRef(null);
   // Tracks whether the user dragged the textarea's own resize handle, so
   // typing afterward doesn't fight their chosen height.
   const manualResized = useRef(false);
@@ -699,6 +733,8 @@ function ChatView() {
     setSearchQ('');
     setShowVarPanel(false);
     setAssistReview(null);
+    setAssistLive(null);
+    setAssistOpen(false);
     // Facts are per chat: switching characters must never carry them across.
     setFacts(char?.id ? S.facts(char.id) : []);
     setFactDraft('');
@@ -751,6 +787,8 @@ function ChatView() {
   useEffect(() => {
     const fn = e => {
       if (e.ctrlKey && e.key === 'f' && ctx.currentChar) { e.preventDefault(); setShowSearch(s => !s); }
+      // G18: the assist sidebar is always one key away.
+      if (e.ctrlKey && e.key === '.' && ctx.currentChar) { e.preventDefault(); setAssistOpen(s => !s); }
     };
     window.addEventListener('keydown', fn);
     return () => window.removeEventListener('keydown', fn);
@@ -1309,6 +1347,28 @@ function ChatView() {
     long:   'Long and detailed — a full rich paragraph (5-8 sentences) with vivid sensory detail.',
   };
 
+  // G18: the streamed suggestion is throttled to one frame, so a fast model
+  // cannot re-diff the whole panel on every token.
+  const pushAssistLive = text => {
+    assistPending.current = text;
+    if (assistRaf.current) return;
+    assistRaf.current = requestAnimationFrame(() => {
+      assistRaf.current = 0;
+      const next = assistPending.current;
+      if (next == null) return;
+      setAssistLive(prev => (prev && prev.text === next ? prev : { text: next, base: assistBase.current }));
+    });
+  };
+  const onAssistChunk = text => pushAssistLive(assistStreamText(text));
+  const stopAssist = () => { if (assistAbort.current) assistAbort.current.abort(); };
+
+  const ASSIST_MODE_HINTS = {
+    write: 'Writes your next line from the scene so far.',
+    enhance: 'Rewrites your draft, or just the part you selected.',
+    continue: 'Carries on the last reply, appended to it.',
+    impersonate: 'Answers as your persona.',
+  };
+
   const assist = async (mode, opts = {}) => {
     if (generating || aiAssisting) return;
     const originalDraft = inputVal;
@@ -1323,8 +1383,15 @@ function ChatView() {
     const length = opts.length || 'medium';
     const lengthHint = LENGTH_HINTS[length] || LENGTH_HINTS.medium;
     const dirHint = direction ? `\n\nSpecific direction to follow: ${direction}` : '';
+    // G18: whatever the assist produces lands in the sidebar as a live diff, so
+    // it opens for the run and the suggestion never has to be imagined.
+    setAssistOpen(true);
+    setAssistMode(mode);
     setAiAssisting(mode);
-    setAssistPopover(null);
+    const ctl = new AbortController();
+    assistAbort.current = ctl;
+    assistBase.current = mode === 'enhance' && scope?.scoped ? scope.text : originalDraft;
+    setAssistLive({ text: '', base: assistBase.current });
     try {
       // A7: assists use the configured utility model when there is one.
       const settingsNow = utilitySettings({ ...settings, temperature: 0.9 });
@@ -1341,7 +1408,7 @@ function ChatView() {
         const sysMsg = `You are helping write the NEXT message from ${activePersona?.name||'You'} in a roleplay with ${char.name}.${activePersona?.description ? ` ${activePersona.name} is: ${activePersona.description}.` : ''} Write ONLY the message text — no quotes, no labels, no explanation. Make it natural and fitting the tone. ${lengthHint}${dirHint}${styleHint}`;
         const fakeChar = { name: activePersona?.name||'You', description: '', personality: '', scenario: '', firstMessage: '', exampleDialogues: '', systemPrompt: '' };
         const fakeMsgs = [{ role: 'user', content: `Conversation so far:\n${history}\n\nWrite ${activePersona?.name||'You'}'s next message.` }];
-        result = await callAI(fakeMsgs, fakeChar, settingsNow, null, { system: sysMsg });
+        result = await callAI(fakeMsgs, fakeChar, settingsNow, onAssistChunk, { system: sysMsg, signal: ctl.signal });
 
       } else if (mode === 'enhance') {
         const scoped = !!scope?.scoped;
@@ -1362,7 +1429,7 @@ function ChatView() {
         const fakeMsgs = [{ role: 'user', content: scoped
           ? `Recent context:\n${history}\n\nMy draft: "${inputVal.trim()}"\n\nRewrite only this fragment: "${draft}"`
           : `Recent context:\n${history}\n\nMy draft: "${draft}"\n\nEnhance it.` }];
-        result = await callAI(fakeMsgs, fakeChar, settingsNow, null, { system: sysMsg });
+        result = await callAI(fakeMsgs, fakeChar, settingsNow, onAssistChunk, { system: sysMsg, signal: ctl.signal });
 
       } else if (mode === 'continue') {
         let lastIdx = -1;
@@ -1392,7 +1459,7 @@ function ChatView() {
           ? groupSystem(speaker, before) + `\n\n${continuation}`
           : buildSystemPrompt(char, settings) + `\n\n${continuation}`;
         const fakeChar = { ...speaker, systemPrompt: sysMsg };
-        result = await callAI(apiMsgs, fakeChar, settingsNow);
+        result = await callAI(apiMsgs, fakeChar, settingsNow, onAssistChunk, { signal: ctl.signal });
         setMessages(prev => {
           const f = prev.map(m => {
             if (m.id !== lastAsst.id) return m;
@@ -1415,21 +1482,30 @@ function ChatView() {
         const sysMsg = `You are writing dialogue AS ${activePersona?.name||'You'}${activePersona?.description ? ` (${activePersona.description})` : ''} in a roleplay with ${char.name}. Write a natural, in-character response from ${activePersona?.name||'You'}'s perspective. ${lengthHint}${dirHint}${styleHint}\n\nReturn ONLY the message text.`;
         const fakeChar = { name: activePersona?.name||'You', description: '', personality: '', scenario: '', firstMessage: '', exampleDialogues: '', systemPrompt: '' };
         const fakeMsgs = [{ role: 'user', content: `Conversation:\n${history}\n\nWrite ${activePersona?.name||'You'}'s response.` }];
-        result = await callAI(fakeMsgs, fakeChar, settingsNow, null, { system: sysMsg });
+        result = await callAI(fakeMsgs, fakeChar, settingsNow, onAssistChunk, { system: sysMsg, signal: ctl.signal });
       }
 
       if (result) {
-        const clean = result.trim().replace(/^["']|["']$/g, '');
-        // G1: never write into the composer from here — hand the draft to the
-        // review sheet so the user decides what happens to their text.
-        setAssistReview(prev => assistReviewNext(prev, {
+        const clean = assistCleanText(result);
+        // G1/G18: never write into the composer from here — the sidebar shows
+        // the suggestion as a diff so the user decides what lands.
+        if (clean) setAssistReview(prev => assistReviewNext(prev, {
           mode, direction, length, original: originalDraft, text: clean, retry: !!opts.retry,
           ...(scope ? { scope } : {}),
           ...(tone ? { tone } : {}),
         }));
+        if (ctl.signal.aborted) ctx.addToast(clean ? 'Stopped — kept what had arrived' : 'Assist stopped', 'info');
       }
-    } catch(e) { ctx.addToast(`Assist error: ${e.message}`, 'error'); }
-    setAiAssisting(null);
+    } catch(e) {
+      if (e.name === 'AbortError') ctx.addToast('Assist stopped', 'info');
+      else ctx.addToast(`Assist error: ${e.message}`, 'error');
+    } finally {
+      setAiAssisting(null);
+      setAssistLive(null);
+      assistPending.current = null;
+      assistAbort.current = null;
+      if (assistRaf.current) { cancelAnimationFrame(assistRaf.current); assistRaf.current = 0; }
+    }
   };
 
   const acceptAssist = () => {
@@ -1440,6 +1516,7 @@ function ChatView() {
     const out = assistScopeSplice(assistReview.original, assistReview.scope, v);
     const scoped = !!assistReview.scope?.scoped;
     setAssistReview(null);
+    setAssistOpen(false);
     updateInput(out.value);
     requestAnimationFrame(() => {
       const ta = inputRef.current;
@@ -1618,6 +1695,9 @@ function ChatView() {
             <svg width="15" height="15" viewBox="0 0 24 24" fill="none"><path d="M11 4H4C2.9 4 2 4.9 2 6V20C2 21.1 2.9 22 4 22H18C19.1 22 20 21.1 20 20V13" stroke="currentColor" strokeWidth="2" strokeLinecap="round"/><path d="M18.5 2.5C19.3 1.7 20.7 1.7 21.5 2.5C22.3 3.3 22.3 4.7 21.5 5.5L12 15L8 16L9 12L18.5 2.5Z" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"/></svg>
           )}
           <span className="hdr-sep" />
+          {iconBtn('AI Assist (Ctrl+.)', assistOpen, false, () => setAssistOpen(v => !v),
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none"><path d="M12 3L13.4 8.6L19 10L13.4 11.4L12 17L10.6 11.4L5 10L10.6 8.6L12 3Z" stroke="currentColor" strokeWidth="1.7" strokeLinejoin="round"/><path d="M18.5 15.5L19.2 18.3L22 19L19.2 19.7L18.5 22.5L17.8 19.7L15 19L17.8 18.3L18.5 15.5Z" fill="currentColor"/></svg>
+          )}
           {iconBtn('Search Messages (Ctrl+F)', showSearch, false, () => setShowSearch(v => !v),
             <svg width="15" height="15" viewBox="0 0 24 24" fill="none"><circle cx="11" cy="11" r="8" stroke="currentColor" strokeWidth="2"/><path d="M21 21L16.65 16.65" stroke="currentColor" strokeWidth="2" strokeLinecap="round"/></svg>
           )}
@@ -1791,6 +1871,118 @@ function ChatView() {
             );
           })}
         </div>
+        {/* G18: the assist sidebar — docked beside the transcript, live streaming,
+            and showing every suggestion as a green/red diff before it lands. */}
+        {assistOpen && (
+          <aside className="assist-side" aria-label="AI assist">
+            <div className="assist-side-head">
+              <span className="assist-side-title">✦ ASSIST</span>
+              {assistReview && <span className="assist-side-count">{assistReview.variants.length} VAR</span>}
+              {aiAssisting && <span className="assist-side-count">{assistLive?.text ? 'WRITING' : 'THINKING'}</span>}
+              <button className="btn-icon" style={{ marginLeft: 'auto', width: 22, height: 22, fontSize: 16 }}
+                title="Close assist (Ctrl+.)" onClick={() => setAssistOpen(false)}>×</button>
+            </div>
+            <div className="assist-side-modes">
+              {[['write', 'WRITE'], ['enhance', 'ENHANCE'], ['continue', 'CONTINUE'], ['impersonate', 'IMPERSONATE']].map(([m, label]) => (
+                <button key={m} type="button" className={`assist-mode${assistMode === m ? ' active' : ''}`}
+                  title={ASSIST_MODE_HINTS[m]} onClick={() => { setAssistMode(m); setAssistDir(''); }}>{label}</button>
+              ))}
+            </div>
+            <div className="assist-stage">
+              {assistLive ? (
+                <>
+                  <div className="assist-stage-label">
+                    <span className="assist-live-dot" />
+                    {assistLive.text ? 'WRITING' : 'THINKING'}
+                    <span className="assist-stage-hint">{ASSIST_MODE_HINTS[assistMode]}</span>
+                  </div>
+                  {assistLive.text
+                    ? <AssistDiffView base={assistLive.base} next={assistLive.text} />
+                    : <div className="assist-thinking">
+                        <div className="typing" style={{ gap: 3 }}><div className="typing-dot" /><div className="typing-dot" /><div className="typing-dot" /></div>
+                        Reading the scene…
+                      </div>}
+                </>
+              ) : assistReview ? (
+                <div className="assist-review">
+                  <div className="assist-review-head">
+                    <span className="assist-review-label">
+                      ✦ {assistReview.mode === 'write' ? 'WRITE FOR ME' : assistReview.mode === 'enhance' ? (assistReview.scope?.scoped ? 'ENHANCED FRAGMENT' : 'ENHANCED DRAFT') : 'IMPERSONATION'}
+                    </span>
+                    <span className="assist-review-count">{assistReview.index + 1}/{assistReview.variants.length}</span>
+                    <button className="btn-icon" style={{ width: 20, height: 20, fontSize: 15 }} title="Previous variant"
+                      disabled={assistReview.variants.length < 2}
+                      onClick={() => setAssistReview(r => assistReviewCycle(r, -1))}>‹</button>
+                    <button className="btn-icon" style={{ width: 20, height: 20, fontSize: 15 }} title="Next variant"
+                      disabled={assistReview.variants.length < 2}
+                      onClick={() => setAssistReview(r => assistReviewCycle(r, 1))}>›</button>
+                  </div>
+                  <AssistDiffView
+                    base={assistReview.original}
+                    next={assistScopeSplice(assistReview.original, assistReview.scope, assistReviewText(assistReview)).value}
+                  />
+                  <div className="assist-review-actions">
+                    <button className="btn-primary btn-sm" onClick={acceptAssist}>
+                      {assistReview.scope?.scoped ? 'REPLACE FRAGMENT · CTRL+↵' : 'ACCEPT · CTRL+↵'}
+                    </button>
+                    <button className="btn-secondary btn-sm" onClick={retryAssist} disabled={!!aiAssisting || generating}>
+                      {aiAssisting ? '⟳ GENERATING…' : 'TRY AGAIN'}
+                    </button>
+                    <button className="btn-secondary btn-sm" onClick={() => setAssistReview(null)}>KEEP ORIGINAL</button>
+                  </div>
+                </div>
+              ) : (
+                <>
+                  <div className="assist-stage-label">NO SUGGESTION YET<span className="assist-stage-hint">{ASSIST_MODE_HINTS[assistMode]}</span></div>
+                  {inputVal.trim()
+                    ? <div className="assist-draft"><span className="assist-draft-label">YOUR DRAFT</span>{inputVal}</div>
+                    : <div className="assist-side-empty">Pick a length and an optional direction, then run. The suggestion streams in here as green additions and red removals, so you can read the change before it touches your draft.</div>}
+                </>
+              )}
+            </div>
+            <div className="assist-side-controls">
+              <div className="assist-ctl-row">
+                <span className="assist-ctl-label">LENGTH</span>
+                <div className="assist-seg">
+                  {[['short', 'SHORT'], ['medium', 'MED'], ['long', 'LONG']].map(([v, l]) => (
+                    <button key={v} type="button" className={`assist-seg-btn${assistLen === v ? ' active' : ''}`} onClick={() => setAssistLen(v)}>{l}</button>
+                  ))}
+                </div>
+              </div>
+              {assistMode === 'enhance' && (
+                <div className="assist-ctl-row assist-ctl-wrap">
+                  <span className="assist-ctl-label">TONE</span>
+                  <div className="assist-chips">
+                    {assistTonePresets().map(p => (
+                      <button key={p.id} type="button" title={p.hint}
+                        className={`assist-chip${assistTone === p.id ? ' active' : ''}`}
+                        onClick={() => setAssistTone(t => t === p.id ? '' : p.id)}>{p.label.toUpperCase()}</button>
+                    ))}
+                  </div>
+                </div>
+              )}
+              <textarea
+                className="assist-dir"
+                value={assistDir}
+                onChange={e => setAssistDir(e.target.value)}
+                onKeyDown={e => {
+                  if (e.ctrlKey && e.key === 'Enter' && !aiAssisting && !generating) {
+                    e.preventDefault();
+                    assist(assistMode, { direction: assistDir, length: assistLen, tone: assistTone });
+                  }
+                }}
+                placeholder={assistMode === 'enhance' ? 'e.g. more tension, darker tone, add body language…' : assistMode === 'continue' ? 'e.g. escalate, introduce a twist, slow it down…' : 'e.g. flirtatious, suspicious, change the subject to…'}
+              />
+              <button className="btn-primary assist-run"
+                onClick={() => aiAssisting ? stopAssist() : assist(assistMode, { direction: assistDir, length: assistLen, tone: assistTone })}>
+                {aiAssisting ? '■ STOP (KEEPS PARTIAL)' : `RUN ${assistMode.toUpperCase()} →`}
+              </button>
+              <div className="assist-side-foot">
+                {assistMode === 'enhance' ? 'With text selected, only that part is rewritten.' : 'Ctrl+↵ runs · Ctrl+. opens this panel'}
+              </div>
+            </div>
+          </aside>
+        )}
         {showVarPanel && (
           <VariationsPanel messages={messages} char={char} settings={settings} onClose={() => setShowVarPanel(false)} onUse={useVariation} addToast={ctx.addToast} />
         )}
@@ -2207,35 +2399,6 @@ function ChatView() {
           ))}
         </div>
 
-        {/* G1: assist review sheet — accept, retry or keep the original draft */}
-        {assistReview && (
-          <div className="assist-review" role="region" aria-label="AI assist suggestion">
-            <div className="assist-review-head">
-              <span className="assist-review-label">
-                ✦ {assistReview.mode === 'write' ? 'WRITE FOR ME' : assistReview.mode === 'enhance' ? (assistReview.scope?.scoped ? 'ENHANCED FRAGMENT' : 'ENHANCED DRAFT') : 'IMPERSONATION'}
-              </span>
-              <span className="assist-review-count">{assistReview.index + 1}/{assistReview.variants.length}</span>
-              <button className="btn-icon" style={{ width: 20, height: 20, fontSize: 15 }} title="Previous variant"
-                disabled={assistReview.variants.length < 2}
-                onClick={() => setAssistReview(r => assistReviewCycle(r, -1))}>‹</button>
-              <button className="btn-icon" style={{ width: 20, height: 20, fontSize: 15 }} title="Next variant"
-                disabled={assistReview.variants.length < 2}
-                onClick={() => setAssistReview(r => assistReviewCycle(r, 1))}>›</button>
-              <button className="btn-icon" style={{ marginLeft: 'auto', width: 20, height: 20, fontSize: 15 }}
-                title="Close without changing your draft" onClick={() => setAssistReview(null)}>×</button>
-            </div>
-            <div className="assist-review-text">{assistReviewText(assistReview)}</div>
-            <div className="assist-review-actions">
-              <button className="btn-primary btn-sm" onClick={acceptAssist}>
-                {assistReview.scope?.scoped ? 'REPLACE FRAGMENT · CTRL+ENTER' : 'ACCEPT · CTRL+ENTER'}
-              </button>
-              <button className="btn-secondary btn-sm" onClick={retryAssist} disabled={!!aiAssisting || generating}>
-                {aiAssisting ? '⟳ GENERATING…' : 'TRY AGAIN'}
-              </button>
-              <button className="btn-secondary btn-sm" onClick={() => setAssistReview(null)}>KEEP ORIGINAL</button>
-            </div>
-          </div>
-        )}
         <div className="input-main">
           {/* Assist buttons */}
           <div style={{ display: 'flex', flexDirection: 'column', gap: 3, flexShrink: 0, position: 'relative' }}>
@@ -2248,21 +2411,21 @@ function ChatView() {
               <button
                 key={mode}
                 title={`${label} — ${tip}\nClick for options · Slash: /${mode.slice(0,1)} + Tab`}
-                onClick={() => { setAssistDir(''); setAssistTone(''); setAssistPopover(assistPopover === mode ? null : mode); }}
+                onClick={() => { setAssistDir(''); setAssistOpen(true); setAssistMode(mode); }}
                 disabled={!!aiAssisting || generating}
                 style={{
                   width: 36, height: 36,
                   display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center',
-                  background: (aiAssisting === mode || assistPopover === mode) ? 'var(--accent3)' : 'var(--surface2)',
-                  border: `1px solid ${(aiAssisting === mode || assistPopover === mode) ? 'var(--accent3)' : 'var(--border2)'}`,
-                  color: (aiAssisting === mode || assistPopover === mode) ? 'var(--accent)' : 'var(--text3)',
+                  background: (aiAssisting === mode || (assistOpen && assistMode === mode)) ? 'var(--accent3)' : 'var(--surface2)',
+                  border: `1px solid ${(aiAssisting === mode || (assistOpen && assistMode === mode)) ? 'var(--accent3)' : 'var(--border2)'}`,
+                  color: (aiAssisting === mode || (assistOpen && assistMode === mode)) ? 'var(--accent)' : 'var(--text3)',
                   fontSize: 14, cursor: aiAssisting || generating ? 'not-allowed' : 'pointer',
                   opacity: aiAssisting && aiAssisting !== mode ? 0.4 : 1,
                   transition: 'all 0.1s', fontFamily: 'var(--font)',
                   gap: 1,
                 }}
-                onMouseEnter={e => { if (!aiAssisting && !generating && assistPopover !== mode) { e.currentTarget.style.color = 'var(--accent)'; e.currentTarget.style.borderColor = 'var(--accent3)'; }}}
-                onMouseLeave={e => { if (aiAssisting !== mode && assistPopover !== mode) { e.currentTarget.style.color = 'var(--text3)'; e.currentTarget.style.borderColor = 'var(--border2)'; }}}
+                onMouseEnter={e => { if (!aiAssisting && !generating && !(assistOpen && assistMode === mode)) { e.currentTarget.style.color = 'var(--accent)'; e.currentTarget.style.borderColor = 'var(--accent3)'; }}}
+                onMouseLeave={e => { if (aiAssisting !== mode && !(assistOpen && assistMode === mode)) { e.currentTarget.style.color = 'var(--text3)'; e.currentTarget.style.borderColor = 'var(--border2)'; }}}
               >
                 {aiAssisting === mode
                   ? <div className="typing" style={{ gap: 2 }}><div className="typing-dot"/><div className="typing-dot"/></div>
@@ -2272,65 +2435,6 @@ function ChatView() {
               </button>
             ))}
 
-            {/* Assist options popover */}
-            {assistPopover && (
-              <div
-                style={{ position: 'absolute', bottom: 0, left: '100%', marginLeft: 8, width: 280, background: 'var(--surface)', border: '1px solid var(--accent3)', boxShadow: '0 8px 32px rgba(0,0,0,0.6)', zIndex: 200, padding: 12 }}
-                onClick={e => e.stopPropagation()}
-              >
-                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 10 }}>
-                  <span style={{ fontSize: 10, fontWeight: 700, letterSpacing: '0.12em', color: 'var(--accent)' }}>
-                    {assistPopover === 'write' ? 'WRITE FOR ME' : assistPopover === 'enhance' ? 'ENHANCE DRAFT' : assistPopover === 'continue' ? 'CONTINUE' : 'IMPERSONATE'}
-                  </span>
-                  <button className="btn-icon" style={{ width: 20, height: 20, fontSize: 15 }} onClick={() => setAssistPopover(null)}>×</button>
-                </div>
-
-                <div style={{ marginBottom: 10 }}>
-                  <label style={{ fontSize: 9, fontWeight: 700, letterSpacing: '0.1em', color: 'var(--text3)', display: 'block', marginBottom: 4 }}>LENGTH</label>
-                  <div style={{ display: 'flex', gap: 3 }}>
-                    {[['short','SHORT'],['medium','MED'],['long','LONG']].map(([v,l]) => (
-                      <button key={v}
-                        onClick={() => setAssistLen(v)}
-                        style={{ flex: 1, padding: '5px 4px', fontSize: 9, fontWeight: 700, letterSpacing: '0.06em', fontFamily: 'var(--font)', background: assistLen===v?'var(--accent3)':'var(--surface2)', border: `1px solid ${assistLen===v?'var(--accent3)':'var(--border2)'}`, color: assistLen===v?'var(--accent)':'var(--text3)', cursor: 'pointer' }}
-                      >{l}</button>
-                    ))}
-                  </div>
-                </div>
-
-                {assistPopover === 'enhance' && (
-                  <div style={{ marginBottom: 10 }}>
-                    <label style={{ fontSize: 9, fontWeight: 700, letterSpacing: '0.1em', color: 'var(--text3)', display: 'block', marginBottom: 4 }}>TONE</label>
-                    <div style={{ display: 'flex', flexWrap: 'wrap', gap: 3 }}>
-                      {assistTonePresets().map(p => (
-                        <button key={p.id}
-                          title={p.hint}
-                          onClick={() => setAssistTone(t => t === p.id ? '' : p.id)}
-                          style={{ padding: '5px 6px', fontSize: 9, fontWeight: 700, letterSpacing: '0.06em', fontFamily: 'var(--font)', background: assistTone===p.id?'var(--accent3)':'var(--surface2)', border: `1px solid ${assistTone===p.id?'var(--accent3)':'var(--border2)'}`, color: assistTone===p.id?'var(--accent)':'var(--text3)', cursor: 'pointer' }}
-                        >{p.label.toUpperCase()}</button>
-                      ))}
-                    </div>
-                    <div style={{ fontSize: 9, color: 'var(--text3)', marginTop: 4 }}>With text selected, only that part is rewritten.</div>
-                  </div>
-                )}
-
-                <div style={{ marginBottom: 10 }}>
-                  <label style={{ fontSize: 9, fontWeight: 700, letterSpacing: '0.1em', color: 'var(--text3)', display: 'block', marginBottom: 4 }}>WHAT DO YOU WANT? (optional)</label>
-                  <textarea
-                    autoFocus
-                    value={assistDir}
-                    onChange={e => setAssistDir(e.target.value)}
-                    onKeyDown={e => { if (e.ctrlKey && e.key === 'Enter') assist(assistPopover, { direction: assistDir, length: assistLen, tone: assistTone }); if (e.key === 'Escape') setAssistPopover(null); }}
-                    placeholder={assistPopover === 'enhance' ? 'e.g. more tension, darker tone, add body language...' : assistPopover === 'continue' ? 'e.g. escalate, introduce a twist, slow it down...' : 'e.g. flirtatious, suspicious, change the subject to...'}
-                    style={{ width: '100%', minHeight: 54, padding: '6px 8px', fontSize: 11, lineHeight: 1.5, resize: 'vertical', background: 'var(--surface2)', border: '1px solid var(--border2)', color: 'var(--text)', fontFamily: 'var(--font)' }}
-                  />
-                </div>
-
-                <button className="btn-primary" style={{ width: '100%' }} onClick={() => assist(assistPopover, { direction: assistDir, length: assistLen, tone: assistTone })}>
-                  RUN {assistDir.trim() ? 'WITH DIRECTION' : ''} →
-                </button>
-                <div style={{ fontSize: 9, color: 'var(--text3)', textAlign: 'center', marginTop: 5 }}>Ctrl+Enter to run</div>
-              </div>
-            )}
           </div>
           <div className="input-wrap">
             <textarea

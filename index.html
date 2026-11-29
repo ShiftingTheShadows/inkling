@@ -610,6 +610,53 @@ img.assist-ref-avatar { display: inline-block; }
 .assist-review-text { font-size: 12px; line-height: 1.6; color: var(--text); white-space: pre-wrap; word-break: break-word;
   max-height: 150px; overflow-y: auto; background: var(--surface2); border: 1px solid var(--border2); padding: 8px 10px; }
 .assist-review-actions { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 8px; }
+/* G18: docked live assist sidebar — streaming suggestion as a word diff */
+.assist-side { width: 360px; flex-shrink: 0; display: flex; flex-direction: column; min-height: 0; background: var(--surface); border-left: 1px solid var(--border2); }
+.assist-side-head { display: flex; align-items: center; gap: 8px; height: 40px; padding: 0 12px; border-bottom: 1px solid var(--border2); flex-shrink: 0; }
+.assist-side-title { font-size: 10px; font-weight: 700; letter-spacing: 0.16em; color: var(--accent); }
+.assist-side-count { font-size: 8.5px; letter-spacing: 0.1em; color: var(--text3); border: 1px solid var(--border2); padding: 1px 5px; }
+.assist-side-modes { display: flex; gap: 2px; padding: 8px 10px 0; flex-shrink: 0; }
+.assist-mode { flex: 1; padding: 6px 2px; font-family: var(--font); font-size: 8.5px; font-weight: 700; letter-spacing: 0.07em; color: var(--text3); background: var(--surface2); border: 1px solid var(--border2); cursor: pointer; }
+.assist-mode:hover { color: var(--text); border-color: var(--border3); }
+.assist-mode.active { color: var(--accent); background: var(--accent3); border-color: var(--accent3); }
+.assist-stage { flex: 1; min-height: 0; overflow-y: auto; padding: 10px 10px 12px; display: flex; flex-direction: column; gap: 8px; }
+.assist-stage-label { display: flex; align-items: center; gap: 6px; font-size: 8.5px; font-weight: 700; letter-spacing: 0.12em; color: var(--text3); }
+.assist-stage-hint { font-weight: 400; letter-spacing: 0; font-size: 10px; color: var(--text3); margin-left: auto; text-align: right; }
+.assist-live-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--accent); flex-shrink: 0; }
+.assist-thinking { display: flex; align-items: center; gap: 8px; font-size: 11px; color: var(--text2); padding: 10px 2px; }
+.assist-diff-stats { display: flex; align-items: center; gap: 8px; font-size: 9px; letter-spacing: 0.08em; }
+.assist-diff-add { color: oklch(0.72 0.16 150deg); }
+.assist-diff-del { color: oklch(0.7 0.16 25deg); }
+.assist-diff-mode { margin-left: auto; color: var(--text3); font-size: 8.5px; letter-spacing: 0.1em; }
+.assist-diff { font-size: 12px; line-height: 1.72; white-space: pre-wrap; word-break: break-word; background: var(--bg); border: 1px solid var(--border2); padding: 9px 10px; }
+.assist-diff-empty { color: var(--text3); font-style: italic; }
+.ast-same { color: var(--text); }
+.ast-add { color: oklch(0.84 0.13 150deg); background: oklch(0.55 0.14 150deg / 0.16); box-shadow: inset 0 -1px 0 oklch(0.62 0.16 150deg / 0.55); }
+.ast-del { color: oklch(0.76 0.12 25deg); background: oklch(0.55 0.16 25deg / 0.14); text-decoration: line-through; text-decoration-color: oklch(0.62 0.18 25deg / 0.7); }
+.assist-draft { font-size: 12px; line-height: 1.7; white-space: pre-wrap; word-break: break-word; color: var(--text2); border: 1px dashed var(--border2); padding: 9px 10px; }
+.assist-draft-label { display: block; font-size: 8px; letter-spacing: 0.12em; color: var(--text3); margin-bottom: 5px; }
+.assist-side-empty { font-size: 11px; line-height: 1.7; color: var(--text3); padding: 2px; }
+.assist-side .assist-review { margin: 0; padding: 0; border: none; background: transparent; }
+.assist-side-controls { flex-shrink: 0; border-top: 1px solid var(--border2); padding: 9px 10px 10px; display: flex; flex-direction: column; gap: 7px; background: var(--surface2); }
+.assist-ctl-row { display: flex; align-items: center; gap: 8px; }
+.assist-ctl-wrap { align-items: flex-start; }
+.assist-ctl-label { font-size: 8.5px; font-weight: 700; letter-spacing: 0.1em; color: var(--text3); flex-shrink: 0; }
+.assist-seg { display: flex; gap: 2px; flex: 1; }
+.assist-seg-btn { flex: 1; padding: 4px 2px; font-family: var(--font); font-size: 8.5px; font-weight: 700; letter-spacing: 0.06em; color: var(--text3); background: var(--surface); border: 1px solid var(--border2); cursor: pointer; }
+.assist-seg-btn.active { color: var(--accent); background: var(--accent3); border-color: var(--accent3); }
+.assist-chips { display: flex; flex-wrap: wrap; gap: 3px; }
+.assist-chip { padding: 3px 6px; font-family: var(--font); font-size: 8.5px; font-weight: 700; letter-spacing: 0.05em; color: var(--text3); background: var(--surface); border: 1px solid var(--border2); cursor: pointer; }
+.assist-chip.active { color: var(--accent); background: var(--accent3); border-color: var(--accent3); }
+.assist-dir { width: 100%; min-height: 48px; resize: vertical; padding: 6px 8px; font-family: var(--font); font-size: 11px; line-height: 1.5; color: var(--text); background: var(--surface); border: 1px solid var(--border2); }
+.assist-run { width: 100%; padding: 8px; font-size: 10px; letter-spacing: 0.08em; }
+.assist-side-foot { font-size: 8.5px; color: var(--text3); text-align: center; letter-spacing: 0.04em; }
+/* Narrow screens: the panel becomes a full-height drawer over the chat rather
+   than a column that squeezes the transcript. */
+@media (max-width: 900px) {
+  .assist-side { position: fixed; top: 0; right: 0; height: 100dvh; width: min(380px, 96vw); z-index: 320; box-shadow: -12px 0 32px rgba(0,0,0,0.45); }
+  .assist-side-modes { flex-wrap: wrap; }
+  .assist-mode { flex: 1 1 40%; }
+}
 .btn-secondary.web-on { background: var(--accent3); color: var(--accent); border-color: var(--accent3); }
 .chars-empty { display: flex; flex-direction: column; align-items: center; justify-content: center; padding: 32px 16px; color: var(--text3); font-size: 11px; text-align: center; gap: 4px; }
 .empty-icon { font-size: 26px; margin-bottom: 6px; }
@@ -661,7 +708,7 @@ img.assist-ref-avatar { display: inline-block; }
 .search-bar { display: flex; align-items: center; gap: 8px; padding: 6px 16px; background: var(--surface2); border-bottom: 1px solid var(--border); flex-shrink: 0; }
 .search-bar input { flex: 1; background: transparent; border: none; color: var(--text); font-size: 12px; padding: 0; box-shadow: none; }
 .search-count { font-size: 10px; color: var(--text3); white-space: nowrap; }
-.chat-body { flex: 1; display: flex; overflow: hidden; min-height: 0; }
+.chat-body { flex: 1; display: flex; overflow: hidden; min-height: 0; position: relative; }
 .messages-container { flex: 1; overflow-y: auto; padding: 16px 20px 8px; background: var(--bg); display: flex; flex-direction: column; }
 .chat-empty { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px; color: var(--text3); padding: 40px; }
 .msg { display: flex; gap: 12px; padding: var(--msg-pad, 8px 4px); transition: background 0.12s; animation: msg-in 0.25s ease; }
@@ -1515,6 +1562,14 @@ body.ui-modern .chapter-jump { border-radius: var(--ui-r-xs); }
 body.ui-modern .chapter-jump:hover { background: var(--surface2); }
 body.ui-modern .chapter-story { padding-top: 12px; }
 body.ui-modern .chapter-row .btn-secondary { border-radius: var(--ui-r-xs); }
+/* The panel floats over the transcript on narrow screens, so its own surface
+   must be opaque — the glass card token is deliberately translucent. */
+body.ui-modern .assist-side { background: var(--surface); backdrop-filter: blur(18px) saturate(1.1); }
+body.ui-modern .assist-mode, body.ui-modern .assist-seg-btn, body.ui-modern .assist-chip, body.ui-modern .assist-dir { border-radius: var(--ui-r-xs); }
+body.ui-modern .assist-diff, body.ui-modern .assist-draft { border-radius: var(--ui-r-sm); background: var(--ui-card); border-color: var(--ui-line); }
+body.ui-modern .ast-add, body.ui-modern .ast-del { border-radius: 3px; }
+body.ui-modern .assist-side-controls { background: transparent; }
+body.ui-modern .assist-side-head { border-bottom-color: var(--ui-line); }
 body.ui-modern .fact-row { border-bottom-color: var(--ui-line); }
 body.ui-modern .fact-add .form-input { border-radius: var(--ui-r-sm); }
 body.ui-modern .fact-row .btn-secondary, body.ui-modern .fact-add .btn-primary { border-radius: var(--ui-r-xs); }

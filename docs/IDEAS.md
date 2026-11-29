@@ -292,8 +292,10 @@ user had typed.
 - **G5.** **Per-message assist actions.** Rewrite / punch up / shorten / longer / narrate on
   the last reply, writing into the existing `branches` array so the original stays one tap
   away. *(M)*
-- **G6.** **Streaming assists with a stop button.** Reuse generation's SSE path so long
-  assists show text as it arrives and Stop keeps the partial result. *(M)*
+- **G6 — done (with G18).** **Streaming assists with a stop button.** Every composer assist
+  now runs through `callAI`'s SSE path into the assist sidebar, so the suggestion is visible
+  while it is being written, and **■ STOP** aborts the request and hands the partial text to the
+  same review the finished one would get. *(M)*
 - **G7.** **Context inspector.** Show the built system prompt, message count and an input
   token estimate before sending, with a shortcut into the summarizer; say plainly when the
   provider did not report usage. *(M)*
@@ -340,6 +342,23 @@ user had typed.
   happened plus an OPEN THREADS line — for the whole chat or up to the end of a chosen
   chapter, and the result can be copied or put in the composer as context. Prompt and slicing
   are pure and guarded by `test/chapters.test.js`. *(M)*
+- **G18 — done.** **Live assist sidebar with an inline diff.** AI Assist was a set of composer
+  buttons that opened a small popover and then dropped a finished block of text into a review
+  strip above the composer — you never saw it work, and you had to trust that the model had
+  returned something usable. It is now a docked sidebar (`aside.assist-side`, opened from the
+  sparkle in the chat header, from any composer assist button, or with **Ctrl+.**), with the four
+  modes as tabs, length and tone controls, a direction box, and the suggestion rendered the way
+  an editor shows an edit: unchanged prose plain, additions in green, removals struck through in
+  red, plus **+n / −n** word counts. The model is only ever asked for the replacement text; the
+  diff is computed in the app (`assistDiff`, `assistDiffStats`, `assistCleanText`,
+  `assistStreamText` in a marked region of `hmm-utils.jsx`) with token-level LCS over words and
+  whitespace, matched from both ends first so a growing stream stays stable, and falling back to
+  a coarse replace on input far too large to diff in a frame. Suggestions now **stream** in —
+  `callAI` is called with `onChunk`, throttled to one animation frame — and **■ STOP** aborts the
+  request and keeps what had arrived. Accept/Try again/Keep original and Ctrl+Enter/Escape still
+  decide what lands, the review is measured against the draft so accepting a fragment rewrite
+  only replaces that fragment, and the panel is a full-width drawer on narrow screens. Guarded by
+  `test/assist-sidebar.test.js`. *(M)*
 
 ---
 
@@ -350,13 +369,12 @@ should be tackled.
 
 1. **G4** — undo summarize (S)
 2. **G9** — assist failure honesty and retry (S)
-3. **G6** — streaming assists with stop (M)
-4. **G5** — per-message assist actions (M)
-5. **G7** — context inspector (M)
-6. **G12** — shortcut sheet and action palette (M)
-7. **G8** — per-character assist style (S)
-8. **G13** — settings search (M)
-9. **G14** — mobile layout pass (M)
-10. **G15** — avatar crop and fallback (S)
-11. **G10** — field-scoped character generation (M)
-12. **G11** — virtualized transcript (L)
+3. **G5** — per-message assist actions (M)
+4. **G7** — context inspector (M)
+5. **G12** — shortcut sheet and action palette (M)
+6. **G8** — per-character assist style (S)
+7. **G13** — settings search (M)
+8. **G14** — mobile layout pass (M)
+9. **G15** — avatar crop and fallback (S)
+10. **G10** — field-scoped character generation (M)
+11. **G11** — virtualized transcript (L)
