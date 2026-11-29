@@ -9,7 +9,7 @@ Effort tags: **S** ≈ under an hour, **M** ≈ an afternoon, **L** ≈ a day or
 > **Status:** D24, D27, A3, F35, D25, A4, A1, A2, A5, A6, A7, B9, B10, B11, B12,
 > A8, B13, B14, B15, B16, B17, B18, C19, C20, C21, C22, C23, D26, D28, D29, D30, E31, E32, E33, E34,
 > F36, F37, F38, F39, F40, F41, F42, F43 and F44 are implemented; batch G below is the
-> follow-up pass, where G1–G9 and G12–G19 are implemented and G10, G11, G14 and G15
+> follow-up pass, where G1–G9 and G12–G19 are implemented and G10, G11 and G15
 > are open — see
 > [plans/2026-11-17-data-safety-three.md](superpowers/plans/2026-11-17-data-safety-three.md).
 > D29's three product decisions were answered before it was built; the chosen paths are
@@ -402,8 +402,18 @@ user had typed.
   clearing a search cannot strand a section). Checked in the preview: “sk-” → API KEY,
   “temperature” → one section, “zzzz” → No settings match, Escape emptied the box with Settings
   still open, and switching to DATA cleared the query and showed its four sections. *(M)*
-- **G14.** **Mobile layout pass.** `100dvh`, safe-area insets, composer above the keyboard,
-  and the assist UI as a bottom sheet on narrow screens. *(M)*
+- **G14 — done.** **Mobile layout pass.** `--vvh`/`100dvh` and the visualViewport script were
+  already there, but nothing respected a notch: the topbar sat under the cutout and the status
+  bar under the home indicator. The app now carries `env(safe-area-inset-top/bottom)` itself, so
+  the deck and the fixed sidebar drawer (and its backdrop) clear both. The assist panel changed
+  shape on phones: at ≤720px it is a **bottom sheet** — absolute at the foot of `.chat-body`, full
+  width, rounded top, grab handle, 62dvh capped at 420px and at 100% of the transcript area, with
+  a short slide-in — instead of the full-height side drawer that covered the composer; because it
+  lives inside the transcript area, the input bar stays reachable while a suggestion is on
+  screen. Pinned by `test/mobile-layout.test.js` (22 assertions). Measured in a 390×844 viewport:
+  `.app` 0–844 with the topbar inside it, the composer 701–799, and the sheet 111–531 inside
+  `.chat-body` (111–558) with the input area starting at 558 — no overlap; the phone drawer sat
+  at 52..(viewport−22) and Settings rendered full-screen with a scrollable body. *(M)*
 - **G15.** **Avatar crop and fallback.** Pan/zoom crop on upload and an initials fallback
   when an image fails to load. *(S)*
 - **G17 — done.** **Per-chat facts ledger.** A short list of things the story must keep true,
@@ -473,7 +483,6 @@ user had typed.
 Everything marked done above is shipped; this list is only the open items, in the order they
 should be tackled.
 
-1. **G14** — mobile layout pass (M)
-2. **G15** — avatar crop and fallback (S)
-3. **G10** — field-scoped character generation (M)
-4. **G11** — virtualized transcript (L)
+1. **G15** — avatar crop and fallback (S)
+2. **G10** — field-scoped character generation (M)
+3. **G11** — virtualized transcript (L)

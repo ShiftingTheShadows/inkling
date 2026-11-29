@@ -466,7 +466,9 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-
 /* --vvh tracks the *visible* viewport (set by the visualViewport script below) —
    on iOS/iPadOS the on-screen keyboard overlays the page instead of resizing it,
    so 100vh/100dvh alone leave the input bar hidden behind the keyboard */
-.app { display: grid; grid-template-rows: 48px 1fr 22px; height: 100vh; height: 100dvh; height: var(--vvh, 100dvh); overflow: hidden; }
+/* G14: the app owns the notch and home-indicator insets, so the topbar is not
+   clipped and the composer/status bar clear the gesture area. */
+.app { display: grid; grid-template-rows: 48px 1fr 22px; height: 100vh; height: 100dvh; height: var(--vvh, 100dvh); overflow: hidden; padding-top: env(safe-area-inset-top, 0px); padding-bottom: env(safe-area-inset-bottom, 0px); }
 .main { display: flex; overflow: hidden; min-height: 0; }
 .topbar { display: flex; align-items: center; gap: 12px; padding: 0 14px; background: var(--surface); border-bottom: 1px solid var(--border2); flex-shrink: 0; background-image: repeating-linear-gradient(0deg,transparent,transparent 2px,rgba(255,255,255,0.007) 2px,rgba(255,255,255,0.007) 4px); }
 .topbar-left { display: flex; align-items: center; gap: 8px; flex-shrink: 0; }
@@ -706,6 +708,27 @@ img.assist-ref-avatar { display: inline-block; }
   .assist-side { position: fixed; top: 0; right: 0; height: 100dvh; width: min(380px, 96vw); z-index: 320; box-shadow: -12px 0 32px rgba(0,0,0,0.45); }
   .assist-side-modes { flex-wrap: wrap; }
   .assist-mode { flex: 1 1 40%; }
+}
+/* G14: on a phone the panel is a bottom sheet, not a side drawer. It sits at
+   the bottom of the transcript — over the messages, never over the composer —
+   so the input bar stays reachable while a suggestion is on screen. */
+@media (max-width: 720px) {
+  .chat-body { flex-direction: column; }
+  .assist-side {
+    position: absolute; left: 0; right: 0; bottom: 0;
+    width: 100%; height: min(62dvh, 420px); max-height: 100%;
+    border-left: none; border-top: 1px solid var(--border2);
+    border-radius: 14px 14px 0 0;
+    box-shadow: 0 -14px 34px rgba(0,0,0,0.4);
+    animation: assist-sheet-in 0.18s ease;
+  }
+  @keyframes assist-sheet-in { from { transform: translateY(24%); opacity: 0; } to { transform: translateY(0); opacity: 1; } }
+  .assist-side::before {
+    content: ''; flex-shrink: 0; width: 36px; height: 3px; margin: 7px auto 0;
+    border-radius: 2px; background: var(--border3);
+  }
+  .assist-side-head { height: 34px; }
+  .assist-dir { min-height: 38px; resize: none; }
 }
 .btn-secondary.web-on { background: var(--accent3); color: var(--accent); border-color: var(--accent3); }
 .chars-empty { display: flex; flex-direction: column; align-items: center; justify-content: center; padding: 32px 16px; color: var(--text3); font-size: 11px; text-align: center; gap: 4px; }
@@ -1715,7 +1738,7 @@ body.ui-modern * { scrollbar-width: thin; scrollbar-color: color-mix(in oklab, v
   /* Sidebar becomes an off-canvas drawer */
   .sidebar {
     position: fixed !important;
-    top: 52px; bottom: 22px; left: 0;
+    top: calc(52px + env(safe-area-inset-top, 0px)); bottom: calc(22px + env(safe-area-inset-bottom, 0px)); left: 0;
     width: 84vw !important; max-width: 340px;
     z-index: 200;
     box-shadow: 8px 0 40px rgba(0,0,0,0.6);
@@ -1723,7 +1746,7 @@ body.ui-modern * { scrollbar-width: thin; scrollbar-color: color-mix(in oklab, v
   }
   @keyframes drawer-in { from { transform: translateX(-100%); } to { transform: translateX(0); } }
   .sidebar-backdrop {
-    position: fixed; inset: 52px 0 22px 0; z-index: 150;
+    position: fixed; inset: calc(52px + env(safe-area-inset-top, 0px)) 0 calc(22px + env(safe-area-inset-bottom, 0px)) 0; z-index: 150;
     background: rgba(0,0,0,0.55);
     animation: fade-in 0.2s ease;
   }
