@@ -708,6 +708,7 @@ const CHANGELOG = [
     version: '2026-11-29',
     date: 'Nov 29, 2026',
     items: [
+      'New: long chats open fast and stay fast — only the last 80 messages are mounted, and scrolling up loads the page above without moving what you are reading. Search still finds every match and every jump still lands.',
       'New: every prose field in the character editor has its own ✦ button. It writes — or rewrites — just that field, reading the rest of the card and your style guidelines as context, and leaves an UNDO beside the label.',
       'New: avatar cropping now works with two fingers — pinch to zoom around the point you pinch, double-click or RESET to start over — and a character whose avatar image no longer loads shows its initials instead of a broken image.',
       'New: a phone layout pass. The app respects the notch and home indicator, keeps the composer above the on-screen keyboard, and the AI assist panel is now a bottom sheet at the foot of the transcript instead of a drawer that covered the composer.',
@@ -3785,6 +3786,37 @@ function fieldGenApply(form, key, value) {
 }
 /* FIELD-GEN-END */
 
+/* WINDOW-START */
+// G11: a long chat renders its tail, not its whole history. The window is a
+// count of messages, so growing it upward costs one slice and no height
+// guessing: whatever is prepended above the viewport is paid for with scrollTop.
+const CHAT_WINDOW_SIZE = 80;   // messages kept mounted by default
+const CHAT_WINDOW_STEP = 60;   // messages added when the top is reached
+const CHAT_WINDOW_LEAD = 4;    // room left above a message we jump to
+
+// Where the rendered tail starts. `preferred` is a remembered earlier start;
+// null means "the tail", which is where a chat opens and where it belongs
+// after a message is sent.
+function chatWindowStart(total, preferred, size = CHAT_WINDOW_SIZE) {
+  const base = Math.max(0, Math.floor((Number(total) || 0) - size));
+  if (preferred == null) return base;
+  return Math.max(0, Math.min(Math.floor(Number(preferred) || 0), base));
+}
+
+// One step further up, never below the first message.
+function chatWindowGrow(start, step = CHAT_WINDOW_STEP) {
+  return Math.max(0, (Number(start) || 0) - step);
+}
+
+// The window that contains `index`, so a jump, a palette hit or a scene beat
+// can land on a message that is not mounted yet. Reached when it does not fit.
+function chatWindowReveal(start, index, total, size = CHAT_WINDOW_SIZE) {
+  const i = Math.floor(Number(index) || 0);
+  if (i >= chatWindowStart(total, start, size) || i < 0) return chatWindowStart(total, start, size);
+  return Math.max(0, i - CHAT_WINDOW_LEAD);
+}
+/* WINDOW-END */
+
 /* ASSIST-STYLE-START */
 // G8: a character can carry its own voice, which wins over the global style
 // guidelines. Everything that builds prose (replies, assists) resolves the
@@ -5007,6 +5039,7 @@ Object.assign(window, {
   assistStyleFor, assistPrefsNormalize, assistPrefsPatch,
   avatarCropZoom, avatarCropClamp, avatarCropCentered, AVATAR_CROP_MIN_ZOOM, AVATAR_CROP_MAX_ZOOM,
   fieldGenFields, fieldGenSpec, fieldGenIsImprove, fieldGenContext, fieldGenPrompt, fieldGenClean, fieldGenApply,
+  CHAT_WINDOW_SIZE, CHAT_WINDOW_STEP, CHAT_WINDOW_LEAD, chatWindowStart, chatWindowGrow, chatWindowReveal,
   assistFeedbackAdd, assistFeedbackBlock, AUDIT_FIELDS, auditCardPrompt, normalizeAuditFindings,
   auditDriftPrompt, normalizeDriftFindings, DISTILL_FIELDS, distillChatPrompt, normalizeDistilledFields,
   FRAGMENT_TONES, fragmentToneHint, fragmentPrompt, fragmentSplice,

@@ -1,5 +1,5 @@
 // hmm-chat.jsx — Chat view, messages, input
-const { useState, useContext, useEffect, useRef, useCallback } = React;
+const { useState, useContext, useEffect, useLayoutEffect, useRef, useCallback } = React;
 const { AppCtx, S, genId, estimateTokens, contextTokensFromMessages, modelContextLength, contextInspector,
   assistReviewNext, assistReviewText, assistReviewCycle,
   assistScopeFromDraft, assistScopeSplice, assistTonePresets, assistToneHint,
@@ -13,7 +13,8 @@ const { AppCtx, S, genId, estimateTokens, contextTokensFromMessages, modelContex
   buildChapters, storySoFarPrompt, normalizeStoryRecap,
   summaryFold, summaryUndo, summaryUndoCount,
   addFact, updateFact, deleteFact,
-  assistStyleFor, assistPrefsPatch } = window;
+  assistStyleFor, assistPrefsPatch,
+  CHAT_WINDOW_SIZE, chatWindowStart, chatWindowGrow, chatWindowReveal } = window;
 const { CharAvatar, Textbox } = window;
 
 // G18: a suggestion rendered as an edit — additions in green, removals in red,
@@ -739,6 +740,9 @@ function ChatView() {
   // `activePersona` above already resolves to this chat's persona.
 
   const msgsEndRef = useRef(null);
+  // G11: which slice of the transcript is mounted. `null` follows the tail.
+  const [winFrom, setWinFrom] = useState(null);
+  const winAnchor = useRef(null);
   const inputRef = useRef(null);
   const fileRef = useRef(null);
   const cameraRef = useRef(null);
@@ -792,6 +796,8 @@ function ChatView() {
     if (inputRef.current) inputRef.current.style.height = 'auto';
     setShowSearch(false);
     setSearchQ('');
+    setWinFrom(null);
+    winAnchor.current = null;
     setShowVarPanel(false);
     setAssistReview(null);
     setAssistLive(null);
@@ -1414,19 +1420,57 @@ function ChatView() {
     ? messages.filter(m => { const t = typeof m.content === 'string' ? m.content : m.content?.find?.(c => c.type === 'text')?.text || ''; return t.toLowerCase().includes(searchQ.toLowerCase()); })
     : messages;
 
-  // B12: a palette hit names a message id; scroll to it once the chat renders.
-  useEffect(() => {
-    if (!ctx.jumpTo || ctx.jumpTo.charId !== char.id) return;
-    const id = ctx.jumpTo.msgId;
-    const t = setTimeout(() => {
+  // G11: only the tail of a long transcript is mounted. Search shows every hit
+  // (the list is short by construction); a jump to an old message grows the
+  // window until the target exists, then scrolls it into view.
+  const winStart = searchQ ? 0 : chatWindowStart(filtered.length, winFrom);
+  const shown = winStart > 0 ? filtered.slice(winStart) : filtered;
+  // G11: reaching the top of the mounted window mounts the page above it. What
+  // gets prepended is paid for with scrollTop, so the reading position holds.
+  const onTranscriptScroll = e => {
+    if (searchQ || winStart === 0 || winAnchor.current) return;
+    const el = e.currentTarget;
+    if (el.scrollTop > 240) return;
+    winAnchor.current = { height: el.scrollHeight, top: el.scrollTop };
+    setWinFrom(chatWindowGrow(winStart));
+  };
+  useLayoutEffect(() => {
+    const a = winAnchor.current;
+    const el = msgsEndRef.current;
+    if (!a || !el) return;
+    const grew = el.scrollHeight - a.height;
+    if (grew > 0) el.scrollTop = a.top + grew;
+    winAnchor.current = null;
+  }, [winStart]);
+  const revealMsg = id => {
+    const total = filtered.length;
+    let from = winStart;
+    let tries = 12;
+    const attempt = () => {
       const el = document.querySelector(`[data-msg-id="${id}"]`);
       if (el) {
         el.scrollIntoView({ block: 'center', behavior: 'smooth' });
         el.style.outline = '2px solid var(--accent)';
-        setTimeout(() => { el.style.outline = ''; }, 1600);
+        setTimeout(() => { el.style.outline = ''; }, 1500);
+        return;
       }
-      ctx.setJumpTo(null);
-    }, 150);
+      const idx = filtered.findIndex(m => m.id === id);
+      if (idx < 0 || tries <= 0) return;
+      tries -= 1;
+      const next = Math.max(0, Math.min(from, chatWindowReveal(from, idx, total)));
+      from = next === from ? chatWindowGrow(from) : next;
+      winAnchor.current = null;
+      setWinFrom(from);
+      setTimeout(attempt, 60);
+    };
+    attempt();
+  };
+
+  // B12: a palette hit names a message id; scroll to it once the chat renders.
+  useEffect(() => {
+    if (!ctx.jumpTo || ctx.jumpTo.charId !== char.id) return;
+    const id = ctx.jumpTo.msgId;
+    const t = setTimeout(() => { revealMsg(id); ctx.setJumpTo(null); }, 150);
     return () => clearTimeout(t);
   }, [ctx.jumpTo, char.id]);
 
@@ -1436,11 +1480,7 @@ function ChatView() {
     if (!filtered.length) return;
     const next = (searchIdx + dir + filtered.length) % filtered.length;
     setSearchIdx(next);
-    const el = document.querySelector(`[data-msg-id="${filtered[next].id}"]`);
-    if (!el) return;
-    el.scrollIntoView({ block: 'center', behavior: 'smooth' });
-    el.style.outline = '2px solid var(--accent)';
-    setTimeout(() => { el.style.outline = ''; }, 1200);
+    revealMsg(filtered[next].id);
   };
 
   // Newest assistant message in the real history (not the search view) — the
@@ -1739,11 +1779,7 @@ const LENGTH_HINTS = {
     ? m.content
     : Array.isArray(m.content) ? (m.content.find?.(c => c && c.type === 'text')?.text || '') : '';
   const jumpToMessage = id => {
-    const el = document.querySelector(`[data-msg-id="${id}"]`);
-    if (!el) return;
-    el.scrollIntoView({ block: 'center', behavior: 'smooth' });
-    el.style.outline = '2px solid var(--accent)';
-    setTimeout(() => { el.style.outline = ''; }, 1500);
+    revealMsg(id);
     setSceneMapOpen(false);
     setChaptersOpen(false);
   };
@@ -2094,7 +2130,7 @@ const LENGTH_HINTS = {
 
       {/* Body */}
       <div className="chat-body">
-        <div className="messages-container" ref={msgsEndRef}>
+        <div className="messages-container" ref={msgsEndRef} onScroll={onTranscriptScroll}>
           {chapters.length > 1 && !searchQ && (
             <button type="button" className="chapter-sticky" onClick={() => setChaptersOpen(true)} title="Open chapters and story so far">
               <span className="chapter-sticky-num">CH {Math.min(currentChapter, chapters.length - 1) + 1}/{chapters.length}</span>
@@ -2110,7 +2146,8 @@ const LENGTH_HINTS = {
               <span style={{ fontSize: 12, color: 'var(--text3)' }}>{searchQ ? 'No messages match' : 'Send a message to begin'}</span>
             </div>
           )}
-          {filtered.map((msg, i) => {
+          {shown.map((msg, j) => {
+            const i = winStart + j;
             const prev = filtered[i - 1];
             const grouped = !!prev && prev.role === msg.role && prev.charId === msg.charId && !msg.narrator && !prev.narrator && !msg.pinned && !prev.pinned &&
               (new Date(msg.timestamp) - new Date(prev.timestamp)) < 5 * 60 * 1000;

@@ -8,9 +8,8 @@ Effort tags: **S** ≈ under an hour, **M** ≈ an afternoon, **L** ≈ a day or
 
 > **Status:** D24, D27, A3, F35, D25, A4, A1, A2, A5, A6, A7, B9, B10, B11, B12,
 > A8, B13, B14, B15, B16, B17, B18, C19, C20, C21, C22, C23, D26, D28, D29, D30, E31, E32, E33, E34,
-> F36, F37, F38, F39, F40, F41, F42, F43 and F44 are implemented; batch G below is the
-> follow-up pass, where G1–G19 are implemented except G11
-> are open — see
+> F36, F37, F38, F39, F40, F41, F42, F43 and F44 are implemented, and the follow-up batch G
+> below is implemented in full (G1–G19) — see
 > [plans/2026-11-17-data-safety-three.md](superpowers/plans/2026-11-17-data-safety-three.md).
 > D29's three product decisions were answered before it was built; the chosen paths are
 > recorded in its entry, so they are not open questions.
@@ -383,9 +382,23 @@ user had typed.
   with a mocked provider: the scenario sparkle replaced "A tavern at closing time." with the
   mocked reply, the toast read "Scenario rewritten — undo beside the label", and UNDO restored the
   old text and dropped the offer. *(M)*
-- **G11.** **Virtualized transcript.** Every message renders today; a thousand-message chat
-  pays full DOM cost on each keystroke. Window the list, keep search highlight and
-  scroll-to-message intact. *(L)*
+- **G11 — done.** **Windowed transcript.** A chat now mounts the **tail** of its history
+  instead of all of it: 80 messages at rest, with a 60-message page mounted every time the
+  reader reaches the top of what is mounted. The window is a count, not a measured height, so
+  there is no estimate to be wrong about: the slice is one `filtered.slice()`, and whatever is
+  prepended lands above the viewport and is paid for exactly, by adding the height delta to
+  `scrollTop` in a layout effect — the paragraph you were reading keeps its place on screen
+  (verified: 80 → 140 mounted, `scrollHeight` 16,582 → 29,016, `scrollTop` 300 → 12,634, and
+  the top message's rect unchanged). Typing into the composer with 1000 messages mounted measured
+  3.63 ms per update against 5.82 ms before the window, and opening a 1000-message chat painted
+  its first message in 249 ms. Search still renders every **match** (`filtered` is the match
+  list, so the whole result set is mounted, highlight and next/previous intact), and every path
+  that jumps to a message — the palette, search's next/prev, chapters, the scene map — now goes
+  through `revealMsg`, which grows the window until the target exists and then scrolls it into
+  view, so a jump can still land on the first message of a 1000-message chat. The arithmetic
+  lives in `/* WINDOW-* */` (`chatWindowStart`, `chatWindowGrow`, `chatWindowReveal`, 40
+  assertions in `test/transcript-window.test.js`); switching characters resets the window to the
+  tail. *(L)*
 - **G12 — done.** **Shortcut sheet and action palette.** `?` (outside a text field) opens a
   sheet of every binding, grouped by where it applies: ANYWHERE (palette, this sheet, settings,
   new character, sync, Esc), IN A CHAT (search, assist toggle, accept, send, newline), IN THE
@@ -502,7 +515,5 @@ user had typed.
 
 ## Priority order — what's left, most to least necessary
 
-Everything marked done above is shipped; this list is only the open items, in the order they
-should be tackled.
-
-1. **G11** — virtualized transcript (L)
+Everything marked done above is shipped. **Nothing on this list is open** — G1–G19 are all
+implemented; the next ideas to arrive start a new section.
