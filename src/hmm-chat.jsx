@@ -6,7 +6,8 @@ const { AppCtx, S, genId, estimateTokens, contextTokensFromMessages, modelContex
   groupContinueSpeaker,
   nextGroupSpeaker, parseDirectorChoice, normalizeGroupReplies, formatTime, renderMarkdown, renderChatMarkdown, charBg, charFg, callAI, buildSystemPrompt, summarizeMessages, compressImage, downloadCharJson, downloadCharPng, avatarPx, providerProfile, shouldAutoSummarize, utilitySettings, chatToMarkdown, chatToJson, chatToHtml,
   sceneBeats, distillChatPrompt, normalizeDistilledFields, auditDriftPrompt, normalizeDriftFindings,
-  fragmentPrompt, fragmentSplice, fragmentToneHint, classifyAIError } = window;
+  fragmentPrompt, fragmentSplice, fragmentToneHint, classifyAIError,
+  buildChapters, storySoFarPrompt, normalizeStoryRecap } = window;
 const { CharAvatar, Textbox } = window;
 
 function UserAvatar({ persona, size = 32 }) {
@@ -630,6 +631,10 @@ function ChatView() {
   // live here rather than in a global modal.
   const [showBeats, setShowBeats] = useState(false);
   const [sceneMapOpen, setSceneMapOpen] = useState(false);
+  // G16: chapters and the story-so-far recap.
+  const [chaptersOpen, setChaptersOpen] = useState(false);
+  const [story, setStory] = useState(null); // {busy,error,text,scope}
+  const [currentChapter, setCurrentChapter] = useState(0);
   const [distill, setDistill] = useState(null); // {busy,error,fields}
   const [voiceCheck, setVoiceCheck] = useState(null); // {busy,error,findings}
   const personas = ctx.personas;
@@ -708,6 +713,27 @@ function ChatView() {
       msgsEndRef.current.scrollTop = msgsEndRef.current.scrollHeight;
     }
   }, [messages, streamingId]);
+
+  // G16: which chapter is on screen. Read from the divider elements so a
+  // message added above, a resize or a filtered search all stay honest.
+  useEffect(() => {
+    const el = msgsEndRef.current;
+    if (!el) return undefined;
+    let raf = 0;
+    const read = () => {
+      raf = 0;
+      const top = el.getBoundingClientRect().top + 10;
+      let idx = 0;
+      el.querySelectorAll('[data-chapter-start]').forEach(node => {
+        if (node.getBoundingClientRect().top <= top) idx = Number(node.dataset.chapterStart) || 0;
+      });
+      setCurrentChapter(prev => (prev === idx ? prev : idx));
+    };
+    const onScroll = () => { if (!raf) raf = requestAnimationFrame(read); };
+    el.addEventListener('scroll', onScroll, { passive: true });
+    read();
+    return () => { el.removeEventListener('scroll', onScroll); if (raf) cancelAnimationFrame(raf); };
+  }, [messages.length, searchQ]);
 
   // Ctrl+F search shortcut
   useEffect(() => {
@@ -1453,8 +1479,13 @@ function ChatView() {
     el.style.outline = '2px solid var(--accent)';
     setTimeout(() => { el.style.outline = ''; }, 1500);
     setSceneMapOpen(false);
+    setChaptersOpen(false);
   };
   const sceneList = sceneBeats(messages);
+  // Built from `messages`, not `filtered`: searching must not redraw the
+  // chapters, and a chapter should still know about messages search hides.
+  const chapters = buildChapters(messages);
+  const chapterOf = new Map(chapters.map(c => [c.msgId, c]));
 
   const runDistill = async () => {
     if (distill?.busy) return;
@@ -1498,6 +1529,27 @@ function ChatView() {
       setVoiceCheck({ busy: false, error: '', findings: normalizeDriftFindings(out) });
     } catch (e) {
       setVoiceCheck({ busy: false, error: classifyAIError(e).message, findings: [] });
+    }
+  };
+
+  // G16: the recap of everything played, or of everything up to one chapter.
+  const runStorySoFar = async chapterIndex => {
+    if (story?.busy) return;
+    const ch = typeof chapterIndex === 'number' ? chapters[chapterIndex] : null;
+    const list = ch ? messages.slice(0, ch.endIndex + 1) : messages;
+    if (!list.length) { ctx.addToast('Nothing has been played yet', 'warning'); return; }
+    const scope = ch ? ch.title : '';
+    setStory({ busy: true, error: '', text: '', scope });
+    try {
+      const { system, user } = storySoFarPrompt({ char, persona: activePersona, messages: list, scope });
+      const out = await callAI([{ role: 'user', content: user }],
+        { name: 'Recap', description: '', personality: '', scenario: '', firstMessage: '', exampleDialogues: '', systemPrompt: '' },
+        utilitySettings({ ...settings, temperature: 0.5 }), null, { system });
+      const text = normalizeStoryRecap(out);
+      if (!text) throw new Error('The recap came back empty — try again.');
+      setStory({ busy: false, error: '', text, scope });
+    } catch (e) {
+      setStory({ busy: false, error: classifyAIError(e).message, text: '', scope });
     }
   };
 
@@ -1557,6 +1609,9 @@ function ChatView() {
                   {headerMenuItem('Present Mode',
                     <svg width="14" height="14" viewBox="0 0 24 24" fill="none"><rect x="2" y="4" width="20" height="16" stroke="currentColor" strokeWidth="2"/><path d="M10 9L15 12L10 15V9Z" fill="currentColor"/></svg>,
                     () => setPresent(true))}
+                  {headerMenuItem('Chapters & Story So Far',
+                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none"><path d="M4 4H9C10.7 4 12 5.3 12 7V20C12 18.3 10.7 17 9 17H4V4Z" stroke="currentColor" strokeWidth="2" strokeLinejoin="round"/><path d="M20 4H15C13.3 4 12 5.3 12 7V20C12 18.3 13.3 17 15 17H20V4Z" stroke="currentColor" strokeWidth="2" strokeLinejoin="round"/></svg>,
+                    () => setChaptersOpen(true))}
                   {headerMenuItem('Scene Map',
                     <svg width="14" height="14" viewBox="0 0 24 24" fill="none"><path d="M4 6H20M4 12H14M4 18H20" stroke="currentColor" strokeWidth="2" strokeLinecap="round"/><circle cx="18.5" cy="12" r="1.6" fill="currentColor"/></svg>,
                     () => setSceneMapOpen(true))}
@@ -1649,6 +1704,13 @@ function ChatView() {
       {/* Body */}
       <div className="chat-body">
         <div className="messages-container" ref={msgsEndRef}>
+          {chapters.length > 1 && !searchQ && (
+            <button type="button" className="chapter-sticky" onClick={() => setChaptersOpen(true)} title="Open chapters and story so far">
+              <span className="chapter-sticky-num">CH {Math.min(currentChapter, chapters.length - 1) + 1}/{chapters.length}</span>
+              <span className="chapter-sticky-title">{chapters[Math.min(currentChapter, chapters.length - 1)]?.title}</span>
+              <span className="chapter-sticky-more">▾</span>
+            </button>
+          )}
           {filtered.length === 0 && (
             <div className="chat-empty">
               <svg width="36" height="36" viewBox="0 0 24 24" fill="none" style={{ color: 'var(--text3)' }}>
@@ -1661,9 +1723,20 @@ function ChatView() {
             const prev = filtered[i - 1];
             const grouped = !!prev && prev.role === msg.role && prev.charId === msg.charId && !msg.narrator && !prev.narrator && !msg.pinned && !prev.pinned &&
               (new Date(msg.timestamp) - new Date(prev.timestamp)) < 5 * 60 * 1000;
+            const chapter = !searchQ ? chapterOf.get(msg.id) : null;
             return (
-            <Message
-              key={msg.id} msg={msg}
+            <React.Fragment key={msg.id}>
+            {chapter && chapters.length > 1 && (
+              // A chapter that opens on a written break draws the divider in
+              // place of the message: the break itself has nothing to read, so
+              // it would otherwise show as an empty card with an avatar.
+              <div className="chapter-divider" data-chapter-start={chapter.index} data-msg-id={chapter.isBreak && msg.id === chapter.msgId ? msg.id : undefined}>
+                <span className="chapter-num">CHAPTER {chapter.index + 1}</span>
+                <span className="chapter-title">{chapter.title}</span>
+              </div>
+            )}
+            {chapter && chapter.isBreak && msg.id === chapter.msgId ? null : <Message
+              msg={msg}
               char={msg.role === 'assistant' && msg.charId ? (members?.find(m => m.id === msg.charId) || char) : char}
               settings={settings}
               // Only the newest assistant reply animates its typewriter and
@@ -1680,7 +1753,8 @@ function ChatView() {
               onResizeTextbox={resizeTextbox}
               onFix={() => ctx.openModal('settings')}
               present={present}
-            />
+            />}
+            </React.Fragment>
             );
           })}
         </div>
@@ -1706,6 +1780,63 @@ function ChatView() {
                   {(b.who || (b.charId ? memberName(b.charId) : '')) && <span className="scene-who">{b.who || memberName(b.charId)}</span>}
                 </button>
               ))}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* G16: chapters + story so far */}
+      {chaptersOpen && (
+        <div className="modal-overlay" onClick={e => e.target === e.currentTarget && setChaptersOpen(false)}>
+          <div className="modal" style={{ maxWidth: 620, width: '92vw' }} role="dialog" aria-modal="true" aria-label="Chapters">
+            <div className="modal-header">
+              <span className="modal-title">CHAPTERS</span>
+              <button className="modal-close" onClick={() => setChaptersOpen(false)}>×</button>
+            </div>
+            <div className="modal-body chat-tool-body">
+              {chapters.length === 0 && <div className="chat-tool-muted">Nothing played yet — chapters appear as the story goes.</div>}
+              {chapters.length > 1 && (
+                <div className="chapter-list">
+                  {chapters.map(c => (
+                    <div key={c.index} className={`chapter-row${c.index === currentChapter ? ' current' : ''}`}>
+                      <button type="button" className="chapter-jump" onClick={() => jumpToMessage(c.msgId)} title="Jump to the start of this chapter">
+                        <span className="chapter-row-num">{String(c.index + 1).padStart(2, '0')}</span>
+                        <span className="chapter-row-title">{c.title}</span>
+                        <span className="chapter-row-meta">{c.count} msg{c.count === 1 ? '' : 's'}{c.at ? ` · ${formatTime(c.at)}` : ''}</span>
+                      </button>
+                      <button className="btn-secondary btn-sm" onClick={() => runStorySoFar(c.index)} disabled={story?.busy} title="Recap the story up to the end of this chapter">RECAP</button>
+                    </div>
+                  ))}
+                </div>
+              )}
+              {chapters.length === 1 && (
+                <div className="chat-tool-muted">One chapter so far — a scene break (---) or every {window.CHAPTER_TURNS || 12} turns starts a new one.</div>
+              )}
+              {chapters.length > 0 && (
+                <div className="chapter-story">
+                  <div className="chapter-story-head">
+                    <span className="chat-tool-label">STORY SO FAR</span>
+                    <button className="btn-primary btn-sm" onClick={() => runStorySoFar(null)} disabled={story?.busy}>{story?.busy ? 'WRITING…' : 'RECAP WHOLE CHAT'}</button>
+                  </div>
+                  {story?.error && (
+                    <div className="chat-tool-error">
+                      <span>{story.error}</span>
+                      <button className="btn-secondary btn-sm" onClick={() => runStorySoFar(null)}>RETRY</button>
+                    </div>
+                  )}
+                  {story?.text && (
+                    <>
+                      <div className="chat-tool-muted">{story.scope ? `Up to the end of “${story.scope}”.` : 'Everything played, in one recap.'}</div>
+                      <textarea className="form-textarea" rows={7} readOnly value={story.text} />
+                      <div className="chapter-story-actions">
+                        <button className="btn-secondary btn-sm" onClick={() => { navigator.clipboard?.writeText(story.text); ctx.addToast('Recap copied', 'success'); }}>COPY</button>
+                        <button className="btn-secondary btn-sm" onClick={() => { updateInput(story.text); setChaptersOpen(false); ctx.addToast('Recap put in the composer', 'success'); }}>PUT IN COMPOSER</button>
+                      </div>
+                    </>
+                  )}
+                  {!story && <div className="chat-tool-muted">What has happened and what is still hanging — so you can pick the scene back up, or hand it to the model as context.</div>}
+                </div>
+              )}
             </div>
           </div>
         </div>

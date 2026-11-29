@@ -1116,6 +1116,29 @@ body.ui-modern .composer-beats-body .md-beat-speech {
 .scene-text { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .scene-who { font-size: 9px; letter-spacing: 0.08em; color: var(--text3); flex-shrink: 0; }
 
+/* ── Chapters and story so far (G16) ── */
+.chapter-sticky { position: sticky; top: 0; z-index: 12; display: flex; align-items: center; gap: 8px; width: 100%; padding: 5px 14px; margin-bottom: 6px; background: color-mix(in srgb, var(--surface) 92%, transparent); backdrop-filter: blur(6px); border: none; border-bottom: 1px solid var(--border2); cursor: pointer; font-family: var(--font); text-align: left; }
+.chapter-sticky:hover { border-bottom-color: var(--accent); }
+.chapter-sticky-num { font-size: 9px; letter-spacing: 0.1em; color: var(--accent); flex-shrink: 0; }
+.chapter-sticky-title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11px; color: var(--text2); }
+.chapter-sticky:hover .chapter-sticky-title { color: var(--text); }
+.chapter-sticky-more { font-size: 9px; color: var(--text3); flex-shrink: 0; }
+.chapter-divider { display: flex; align-items: baseline; gap: 10px; margin: 16px 0 6px; padding-top: 10px; border-top: 1px solid var(--border2); }
+.chapter-divider:first-child { margin-top: 0; padding-top: 0; border-top: none; }
+.chapter-num { font-size: 9px; letter-spacing: 0.14em; color: var(--accent); flex-shrink: 0; }
+.chapter-title { font-size: 12px; color: var(--text2); font-style: italic; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.chapter-list { display: flex; flex-direction: column; gap: 2px; }
+.chapter-row { display: flex; align-items: center; gap: 6px; }
+.chapter-jump { flex: 1; min-width: 0; display: flex; align-items: baseline; gap: 8px; text-align: left; background: transparent; border: none; border-bottom: 1px solid var(--border); padding: 7px 4px; cursor: pointer; color: var(--text2); font-family: var(--font); font-size: 11px; line-height: 1.5; }
+.chapter-jump:hover { background: var(--surface2); color: var(--text); }
+.chapter-row.current .chapter-jump { border-left: 2px solid var(--accent); padding-left: 8px; color: var(--text); }
+.chapter-row-num { font-size: 9px; letter-spacing: 0.1em; color: var(--accent); flex-shrink: 0; }
+.chapter-row-title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.chapter-row-meta { font-size: 9px; color: var(--text3); flex-shrink: 0; }
+.chapter-story { display: flex; flex-direction: column; gap: 6px; border-top: 1px solid var(--border2); padding-top: 10px; margin-top: 6px; }
+.chapter-story-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+.chapter-story-actions { display: flex; gap: 6px; flex-wrap: wrap; }
+
 /* ── Assist: style memory, undo, audit, streaming fields (F1/F2/F8/F9) ── */
 .assist-undo-row { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; margin-bottom: 8px; }
 .assist-undo-label { font-size: 8.5px; letter-spacing: 0.1em; color: var(--text3); }
@@ -1477,6 +1500,11 @@ body.ui-modern .chat-tool-error { border-radius: var(--ui-r-sm); border-color: c
 body.ui-modern .assist-error-row { border-radius: var(--ui-r-sm); border-color: color-mix(in oklab, var(--danger) 55%, transparent); background: color-mix(in oklab, var(--danger) 8%, transparent); }
 body.ui-modern .scene-row { border-radius: var(--ui-r-xs); padding: 8px; border-bottom-color: var(--border); }
 body.ui-modern .scene-row:hover { background: var(--surface2); }
+body.ui-modern .chapter-sticky { border-radius: var(--ui-r-sm) var(--ui-r-sm) 0 0; padding: 6px 16px; }
+body.ui-modern .chapter-jump { border-radius: var(--ui-r-xs); }
+body.ui-modern .chapter-jump:hover { background: var(--surface2); }
+body.ui-modern .chapter-story { padding-top: 12px; }
+body.ui-modern .chapter-row .btn-secondary { border-radius: var(--ui-r-xs); }
 body.ui-modern .chat-tool-sev { border-radius: 999px; padding: 2px 7px; }
 body.ui-modern .msg-rewrite-row .btn-secondary, body.ui-modern .assist-review .btn-secondary { border-radius: var(--ui-r-xs); }
 body.ui-modern .statusbar { height: 26px; font-size: 9.5px; }

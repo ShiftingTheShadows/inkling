@@ -683,6 +683,16 @@ const S = {
 // fine) whenever entries are added so returning users get an auto-popup.
 const CHANGELOG = [
   {
+    version: '2026-11-29',
+    date: 'Nov 29, 2026',
+    items: [
+      'New: chapters for long chats. The transcript is split at scene breaks (---) and, where there are none, every twelve turns, and each chapter is named after the first thing said in it. A slim header pinned to the top of the chat names the chapter you are reading and opens the list; a divider marks each new chapter inline, and clicking an entry jumps to where it starts.',
+      'New: Story So Far. One button recaps everything played — where the characters are, what has happened, and what is still hanging — or recaps only up to the end of a chosen chapter. The recap can be copied or dropped straight into the composer to hand to the model as context.',
+      'New: Settings is split into tabs — MODEL & KEYS, BEHAVIOR, SEARCH & KEYS, IMAGE HOST, APPEARANCE and DATA — with a search box that filters across all of them, instead of one long scroll.',
+      'New: the image-host and web-search API keys are editable in Settings and saved on this device, instead of being reachable only by editing saved data. Tavily and Brave live under SEARCH & KEYS, the image host endpoint and key under IMAGE HOST.',
+    ],
+  },
+  {
     version: '2026-11-28',
     date: 'Nov 28, 2026',
     items: [
@@ -3505,6 +3515,129 @@ function sceneBeats(messages = []) {
 }
 /* SCENES-END */
 
+/* CHAPTERS-START */
+// G16 — a long roleplay is a book, not a feed. Split the transcript at explicit
+// scene breaks and, where the writer never used one, every so many turns, then
+// name each chapter after the first thing said in it. Pure, so it costs nothing
+// to rebuild while typing.
+const CHAPTER_TURNS = 12;
+
+function chapterText(m) {
+  if (!m) return '';
+  if (typeof m.content === 'string') return m.content;
+  if (Array.isArray(m.content)) return (m.content.find?.(c => c && c.type === 'text')?.text) || '';
+  return '';
+}
+
+function isChapterBreak(text) {
+  return /^(?:-{3,}|\*{3,}|_{3,})$/.test(String(text || '').trim());
+}
+
+function chapterCleanText(text) {
+  return String(text || '')
+    .replace(/```[\s\S]*?```/g, ' ')
+    .replace(/!?\[[^\]]*\]\([^)]*\)/g, ' ')
+    .replace(/[*_`#>~|]/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function chapterName(messages, index) {
+  const list = Array.isArray(messages) ? messages : [];
+  // A spoken line names a scene better than a paragraph of description does.
+  for (const m of list) {
+    const quoted = chapterText(m).match(/[“\"«]([^”\"»]{3,})[”\"»]/);
+    if (quoted) {
+      const line = chapterCleanText(quoted[1]);
+      if (line) return line.length > 52 ? line.slice(0, 52).trimEnd() + '…' : line;
+    }
+  }
+  for (const m of list) {
+    if (isChapterBreak(chapterText(m))) continue;
+    const line = chapterCleanText(chapterText(m));
+    if (line) return line.length > 52 ? line.slice(0, 52).trimEnd() + '…' : line;
+  }
+  return `Chapter ${index + 1}`;
+}
+
+function buildChapters(messages = [], opts = {}) {
+  const every = Math.max(2, Math.round(Number(opts.every)) || CHAPTER_TURNS);
+  const list = (Array.isArray(messages) ? messages : []).filter(m => m && !m.isSummary);
+  if (!list.length) return [];
+  const starts = [0];
+  let turns = 0;
+  for (let i = 1; i < list.length; i++) {
+    const m = list[i];
+    let boundary = false;
+    if (isChapterBreak(chapterText(m))) boundary = true;
+    else if (m.role === 'user' && !m.narrator) {
+      turns++;
+      if (turns >= every) boundary = true;
+    }
+    // A one-message chapter reads as a glitch, so the shortest ones are skipped.
+    if (!boundary || i - starts[starts.length - 1] < 3) continue;
+    starts.push(i);
+    turns = 0;
+  }
+  return starts.map((start, index) => {
+    const end = (index + 1 < starts.length ? starts[index + 1] : list.length) - 1;
+    const slice = list.slice(start, end + 1);
+    return {
+      index,
+      startIndex: start,
+      endIndex: end,
+      msgId: list[start].id || '',
+      count: slice.length,
+      at: list[start].timestamp || null,
+      title: chapterName(slice, index),
+      isBreak: isChapterBreak(chapterText(list[start])),
+      msgIds: slice.map(m => m.id).filter(Boolean),
+    };
+  });
+}
+
+// Which chapter owns a message — the sticky header reads this while scrolling.
+function chapterOfMessage(chapters = [], msgId = '') {
+  const list = Array.isArray(chapters) ? chapters : [];
+  for (let i = 0; i < list.length; i++) {
+    const c = list[i];
+    if (!c) continue;
+    if (c.msgId === msgId) return i;
+    if (Array.isArray(c.msgIds) && c.msgIds.includes(msgId)) return i;
+  }
+  return -1;
+}
+
+// The recap is context, not decoration: it says where the scene stands and what
+// is still hanging, so the writer (or the model) can pick it back up.
+function storySoFarPrompt({ char = {}, persona = {}, messages = [], scope = '' } = {}) {
+  const lines = [];
+  let budget = 14000;
+  (Array.isArray(messages) ? messages : []).filter(m => m && !m.isSummary).forEach(m => {
+    const text = chapterText(m);
+    if (!text.trim()) return;
+    const who = m.narrator ? 'NARRATOR' : m.role === 'user' ? (persona.name || 'User') : (m.charName || char.name || 'Character');
+    const line = `${who}: ${text.slice(0, 900)}`;
+    if (budget - line.length < 0) return;
+    budget -= line.length;
+    lines.push(line);
+  });
+  return {
+    system: `You write the "story so far" recap of a roleplay. Keep it useful to the writer who is picking the scene back up: what has happened, where the characters are now, and what is still unresolved. Write in past tense, third person, naming the characters. Return ONLY the recap as plain prose — one short paragraph of 3-5 sentences, then a line starting "OPEN THREADS:" with at most five short items separated by semicolons. No headings, no code fences, no commentary.`,
+    user: `${scope ? `THIS RECAP COVERS: ${scope}\n\n` : ''}CHARACTER: ${char.name || 'Unnamed'}\n${persona.name ? `PLAYED BY: ${persona.name}\n` : ''}\nSTORY SO FAR (oldest first)\n${lines.join('\n') || '(nothing has been played yet)'}`,
+  };
+}
+
+function normalizeStoryRecap(raw) {
+  const text = String(raw || '')
+    .replace(/^\s*```[a-z]*\s*$/gim, '')
+    .replace(/^\s*(?:here(?:'s| is) (?:the )?(?:story so far|recap)[^:\n]*:\s*)/i, '')
+    .trim();
+  if (!text) return '';
+  return text.length > 4000 ? text.slice(0, 4000).trimEnd() + '…' : text;
+}
+/* CHAPTERS-END */
+
 /* AI-ERRORS-START */
 // F9 — one generic toast for a missing key, a 401 and a 429 tells the user
 // nothing about what to do next. Classify the failure once and say it plainly.
@@ -3580,6 +3713,7 @@ Object.assign(window, {
   auditDriftPrompt, normalizeDriftFindings, DISTILL_FIELDS, distillChatPrompt, normalizeDistilledFields,
   FRAGMENT_TONES, fragmentToneHint, fragmentPrompt, fragmentSplice,
   sceneBeats, classifyAIError, partialJsonFields,
+  CHAPTER_TURNS, buildChapters, chapterOfMessage, storySoFarPrompt, normalizeStoryRecap, isChapterBreak,
   chatToMarkdown, chatToJson, chatToHtml, chatExportRows, trashExpired,
   parseOpenAIUsage, parseAnthropicUsage, mergeUsage, contextTokensFromMessages,
   resolveContextLength, contextMeter, modelContextLength,

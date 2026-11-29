@@ -314,6 +314,18 @@ user had typed.
   and the assist UI as a bottom sheet on narrow screens. *(M)*
 - **G15.** **Avatar crop and fallback.** Pan/zoom crop on upload and an initials fallback
   when an image fails to load. *(S)*
+- **G16 — done.** **Scene chapters and story so far.** `buildChapters` slices the transcript
+  at explicit scene breaks (`---`, `***`, `___`) and, where the writer never used one, every
+  twelve turns, skipping any cut that would leave a one- or two-message chapter so the list
+  does not fill with stubs. Each chapter is named after the first spoken line in it (markdown
+  stripped, ~52 characters), falling back to the first prose and then to "Chapter N"; context
+  summaries are not part of a chapter. A sticky bar inside the transcript names the chapter
+  on screen, read from the inline divider elements on scroll so an added message or a resize
+  stays honest, and it opens a list where an entry jumps to that chapter's first message. The
+  Story So Far button calls the utility model with `storySoFarPrompt` — one paragraph of what
+  happened plus an OPEN THREADS line — for the whole chat or up to the end of a chosen
+  chapter, and the result can be copied or put in the composer as context. Prompt and slicing
+  are pure and guarded by `test/chapters.test.js`. *(M)*
 
 ---
 
