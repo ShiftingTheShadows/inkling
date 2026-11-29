@@ -177,7 +177,28 @@
 [data-theme="win98"] .form-input, [data-theme="win98"] .form-textarea, [data-theme="win98"] .form-select { background: #ffffff !important; border-top: 2px solid #808080 !important; border-left: 2px solid #808080 !important; border-bottom: 2px solid #ffffff !important; border-right: 2px solid #ffffff !important; color: #000000 !important; }
 [data-theme="win98"] .form-input:focus, [data-theme="win98"] .form-textarea:focus, [data-theme="win98"] .form-select:focus { outline: 1px dotted #000000 !important; box-shadow: none !important; }
 [data-theme="win98"] .form-label { color: #000000 !important; font-weight: bold !important; }
-[data-theme="win98"] .form-hint { color: #404040 !important; }
+[data-theme="win98"] /* G10: one AI sparkle per editor field, with the undo for the last write. */
+.field-label-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 5px; min-height: 18px; }
+.field-label-row .form-label { margin: 0; }
+.field-gen-tools { display: flex; align-items: center; gap: 6px; flex-shrink: 0; }
+.field-gen-btn {
+  width: 20px; height: 20px; display: inline-flex; align-items: center; justify-content: center;
+  font-size: 11px; line-height: 1; cursor: pointer; padding: 0;
+  background: var(--surface3); color: var(--accent); border: 1px solid var(--border2);
+  font-family: var(--font); border-radius: 3px;
+}
+.field-gen-btn:hover:not(:disabled) { border-color: var(--accent); background: var(--surface2); }
+.field-gen-btn:disabled { cursor: default; opacity: 0.45; }
+.field-gen-btn.busy { animation: field-gen-spin 0.9s linear infinite; opacity: 1; }
+.field-gen-undo {
+  font-size: 8px; letter-spacing: 0.08em; font-family: var(--font); cursor: pointer;
+  background: none; border: none; color: var(--text3); padding: 0 2px;
+}
+.field-gen-undo:hover { color: var(--accent); }
+.field-gen-error { font-size: 8px; letter-spacing: 0.1em; color: var(--danger, #e06c75); font-weight: 700; }
+@keyframes field-gen-spin { from { transform: rotate(0deg); } to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { .field-gen-btn.busy { animation: none; } }
+.form-hint { color: #404040 !important; }
 [data-theme="win98"] .form-range { accent-color: #000080 !important; appearance: auto !important; -webkit-appearance: auto !important; height: auto !important; background: none !important; }
 [data-theme="win98"] .form-select { appearance: auto !important; -webkit-appearance: auto !important; background-image: none !important; padding-right: 10px !important; }
 [data-theme="win98"] input[type="checkbox"] { appearance: auto !important; -webkit-appearance: auto !important; accent-color: #000080 !important; width: auto !important; height: auto !important; }

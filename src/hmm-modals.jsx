@@ -6,6 +6,8 @@ const { AppCtx, S, genId, charBg, charFg, GistSync, RailwaySync, SyncCrypto, nor
   assistFeedbackAdd, assistFeedbackBlock, classifyAIError, auditCardPrompt, normalizeAuditFindings,
   partialJsonFields, utilitySettings, AssistDiffView, shortcutGroups, paletteMatches,
   avatarCropZoom, avatarCropClamp, avatarCropCentered, AVATAR_CROP_MIN_ZOOM, AVATAR_CROP_MAX_ZOOM } = window;
+// FIELD-GEN region: one field written from the rest of the card.
+const { fieldGenSpec, fieldGenIsImprove, fieldGenPrompt, fieldGenClean } = window;
 // ASSIST-EDITS region: the tolerant edit-block reader and the greeting merge.
 const { parseAssistEdits, stripAssistEditStream, mergeGreetings, dedupeGreetings, ASSIST_EDIT_LABELS } = window;
 // AI-TRACE region: reasoning deltas and search activity, read the same way for
@@ -2508,6 +2510,90 @@ function CharEditorModal({ editId, onClose }) {
   // editor showing initials rather than a broken-image glyph.
   const [avatarBroken, setAvatarBroken] = useState(false);
   useEffect(() => { setAvatarBroken(false); }, [avatarPreview]);
+  // G10: a sparkle beside a field writes only that field, with the rest of the
+  // card as context. One request at a time, stopped when the editor closes.
+  const [genField, setGenField] = useState(null);
+  const [genError, setGenError] = useState(null); // { field, message }
+  const [genDone, setGenDone] = useState({});     // field -> true (undo offered)
+  const genUndo = useRef({});                     // field -> value before the AI wrote it
+  const genAbort = useRef(null);
+  useEffect(() => () => genAbort.current?.abort(), []);
+
+  const runFieldGen = async key => {
+    const spec = fieldGenSpec(key);
+    if (!spec || genField) return;
+    const settings = S.settings();
+    const { system, user, improve } = fieldGenPrompt(key, form, {
+      style: settings.assistStyleGuidelines,
+      formatHints: FORMAT_TEMPLATE_HINTS[settings.charFormatTemplate] || '',
+    });
+    genAbort.current?.abort();
+    const ctrl = new AbortController();
+    genAbort.current = ctrl;
+    setGenField(key);
+    setGenError(null);
+    try {
+      const parsed = await generateJSON({
+        system, userText: user,
+        settings: { ...settings, _genTemp: improve ? 0.4 : 0.85 },
+        signal: ctrl.signal,
+        validate: p => typeof p?.[key] === 'string' && fieldGenClean(key, p[key]).length > 0,
+      });
+      const value = fieldGenClean(key, parsed?.[key]);
+      if (!value) throw new Error(`The AI sent nothing usable for the ${spec.label.toLowerCase()}.`);
+      genUndo.current[key] = form[key] ?? '';
+      set(key, value);
+      setGenDone(d => ({ ...d, [key]: true }));
+      ctx.addToast(`${spec.label} ${improve ? 'rewritten' : 'written'} — undo beside the label`, 'success');
+    } catch (e) {
+      if (!(e?.name === 'AbortError' || ctrl.signal.aborted)) {
+        const c = classifyAIError(e);
+        setGenError({ field: key, message: c.message });
+        ctx.addToast(c.message, 'error');
+      }
+    } finally {
+      if (genAbort.current === ctrl) genAbort.current = null;
+      setGenField(null);
+    }
+  };
+  const undoFieldGen = key => {
+    set(key, genUndo.current[key] ?? '');
+    delete genUndo.current[key];
+    setGenDone(d => { const next = { ...d }; delete next[key]; return next; });
+    ctx.addToast(`${fieldGenSpec(key)?.label || 'Field'} restored`, 'info');
+  };
+  // The label row for a field the AI can write; plain fields keep a plain label.
+  const FieldLabel = ({ field, children }) => {
+    const spec = fieldGenSpec(field);
+    if (!spec) return <label className="form-label">{children}</label>;
+    const hasText = fieldGenIsImprove(form[field]);
+    const busy = genField === field;
+    return (
+      <div className="field-label-row">
+        <label className="form-label" style={{ margin: 0 }}>{children}</label>
+        <span className="field-gen-tools">
+          {genError?.field === field && (
+            <span className="field-gen-error" title={genError.message}>FAILED</span>
+          )}
+          {genDone[field] && !busy && (
+            <button type="button" className="field-gen-undo" onClick={() => undoFieldGen(field)}
+              title={`Put back the ${spec.label.toLowerCase()} the AI replaced`}>↺ UNDO</button>
+          )}
+          <button
+            type="button"
+            className={`field-gen-btn${busy ? ' busy' : ''}`}
+            disabled={!!genField}
+            onClick={() => runFieldGen(field)}
+            aria-label={`${hasText ? 'Regenerate' : 'Write'} ${spec.label} with AI`}
+            title={hasText
+              ? `Regenerate the ${spec.label.toLowerCase()} with the rest of the card as context`
+              : `Write the ${spec.label.toLowerCase()} with AI, using the rest of the card as context`}
+          >{busy ? '⟳' : '✦'}</button>
+        </span>
+      </div>
+    );
+  };
+
   const [cropSrc, setCropSrc] = useState(null);
   const set = (k, v) => setForm(f => ({ ...f, [k]: v }));
 
@@ -2759,7 +2845,7 @@ function CharEditorModal({ editId, onClose }) {
               </div>
               <div className="form-group" style={{ gridColumn: '1/-1' }}>
                 <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 5 }}>
-                  <label className="form-label" style={{ margin: 0 }}>FIRST MESSAGE *</label>
+                  <FieldLabel field="firstMessage"><span>FIRST MESSAGE *</span></FieldLabel>
                   <button type="button" className="btn-secondary btn-sm" disabled={greetingUploading !== null} onClick={() => handleGreetingFilePick('first')}>
                     {greetingUploading === 'first' ? 'UPLOADING…' : '+ IMAGE'}
                   </button>
@@ -2803,15 +2889,15 @@ function CharEditorModal({ editId, onClose }) {
                 <input ref={greetingFileRef} type="file" accept="image/*" className="sr-only" onChange={handleGreetingFileChange} />
               </div>
               <div className="form-group">
-                <label className="form-label">DESCRIPTION</label>
+                <FieldLabel field="description">DESCRIPTION</FieldLabel>
                 <textarea className="form-textarea" rows={4} value={form.description} onChange={e => set('description', e.target.value)} placeholder="Appearance, background, history..." />
               </div>
               <div className="form-group">
-                <label className="form-label">PERSONALITY</label>
+                <FieldLabel field="personality">PERSONALITY</FieldLabel>
                 <textarea className="form-textarea" rows={4} value={form.personality} onChange={e => set('personality', e.target.value)} placeholder="Traits, mannerisms, speech patterns..." />
               </div>
               <div className="form-group">
-                <label className="form-label">SCENARIO</label>
+                <FieldLabel field="scenario">SCENARIO</FieldLabel>
                 <textarea className="form-textarea" rows={3} value={form.scenario} onChange={e => set('scenario', e.target.value)} placeholder="Current situation, setting, context..." />
               </div>
               <div className="form-group">
@@ -2823,12 +2909,12 @@ function CharEditorModal({ editId, onClose }) {
           {tab === 'advanced' && (
             <>
               <div className="form-group">
-                <label className="form-label">EXAMPLE DIALOGUES</label>
+                <FieldLabel field="exampleDialogues">EXAMPLE DIALOGUES</FieldLabel>
                 <textarea className="form-textarea" rows={7} value={form.exampleDialogues} onChange={e => set('exampleDialogues', e.target.value)} placeholder={'{{user}}: Hello!\n{{char}}: Hi there, how can I help?'} />
                 <div className="form-hint">Use {'{{user}}'} and {'{{char}}'} as placeholders.</div>
               </div>
               <div className="form-group">
-                <label className="form-label">SYSTEM PROMPT OVERRIDE</label>
+                <FieldLabel field="systemPrompt">SYSTEM PROMPT OVERRIDE</FieldLabel>
                 <textarea className="form-textarea" rows={5} value={form.systemPrompt} onChange={e => set('systemPrompt', e.target.value)} placeholder="Additional system instructions appended to the base prompt..." />
               </div>
               <div className="form-group">

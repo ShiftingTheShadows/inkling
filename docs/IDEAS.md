@@ -9,7 +9,7 @@ Effort tags: **S** ≈ under an hour, **M** ≈ an afternoon, **L** ≈ a day or
 > **Status:** D24, D27, A3, F35, D25, A4, A1, A2, A5, A6, A7, B9, B10, B11, B12,
 > A8, B13, B14, B15, B16, B17, B18, C19, C20, C21, C22, C23, D26, D28, D29, D30, E31, E32, E33, E34,
 > F36, F37, F38, F39, F40, F41, F42, F43 and F44 are implemented; batch G below is the
-> follow-up pass, where G1–G9 and G12–G19 are implemented and G10 and G11
+> follow-up pass, where G1–G19 are implemented except G11
 > are open — see
 > [plans/2026-11-17-data-safety-three.md](superpowers/plans/2026-11-17-data-safety-three.md).
 > D29's three product decisions were answered before it was built; the chosen paths are
@@ -367,8 +367,22 @@ user had typed.
   assertions in `test/chat-tools.test.js`. Verified in the preview with a mocked provider:
   429 showed RATE LIMITED with RETRY, and RETRY against a working provider produced the
   review diff; 401 showed KEY REFUSED with OPEN SETTINGS and no RETRY. *(S)*
-- **G10.** **Field-scoped character generation.** A sparkle per editor field that fills or
-  regenerates only that field with the rest as context. *(M)*
+- **G10 — done.** **Field-scoped character generation.** Every prose field in the character
+  editor (first message, description, personality, scenario, example dialogues, system prompt)
+  now has a ✦ beside its label. Clicking it writes that field, or rewrites it in place when it
+  already has words, asking the model for one JSON key instead of a whole card: the other fields,
+  the tags and the card's voice notes go into the prompt as context, the field's own current text
+  is handed over for an edit (fact-for-fact, cooler temperature), the author's style guidelines
+  and the W++/Boostyle format hint ride along, and a field being written is never fed back as its
+  own context. Arguments — the field guides, the context builder, the prompt and the cleanup that
+  strips fences, repeated labels and wrapping quotes — live in `/* FIELD-GEN-* */` so they are
+  tested without React (`test/field-gen.test.js`, 64 assertions). One request at a time; the
+  button spins (respecting reduced motion), a failure is reported beside that label and as a
+  classified toast, clicking another field or closing the editor aborts the request, and the value
+  the AI replaced stays one click away as **↺ UNDO** beside the label. Verified in the preview
+  with a mocked provider: the scenario sparkle replaced "A tavern at closing time." with the
+  mocked reply, the toast read "Scenario rewritten — undo beside the label", and UNDO restored the
+  old text and dropped the offer. *(M)*
 - **G11.** **Virtualized transcript.** Every message renders today; a thousand-message chat
   pays full DOM cost on each keystroke. Window the list, keep search highlight and
   scroll-to-message intact. *(L)*
@@ -491,5 +505,4 @@ user had typed.
 Everything marked done above is shipped; this list is only the open items, in the order they
 should be tackled.
 
-1. **G10** — field-scoped character generation (M)
-2. **G11** — virtualized transcript (L)
+1. **G11** — virtualized transcript (L)

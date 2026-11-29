@@ -708,6 +708,7 @@ const CHANGELOG = [
     version: '2026-11-29',
     date: 'Nov 29, 2026',
     items: [
+      'New: every prose field in the character editor has its own ✦ button. It writes — or rewrites — just that field, reading the rest of the card and your style guidelines as context, and leaves an UNDO beside the label.',
       'New: avatar cropping now works with two fingers — pinch to zoom around the point you pinch, double-click or RESET to start over — and a character whose avatar image no longer loads shows its initials instead of a broken image.',
       'New: a phone layout pass. The app respects the notch and home indicator, keeps the composer above the on-screen keyboard, and the AI assist panel is now a bottom sheet at the foot of the transcript instead of a drawer that covered the composer.',
       'New: Settings search now reads placeholders and examples, so “sk-” finds the API key and “danger” jumps to Clear All Data. It reports how many sections matched (or that nothing did), scrolls the first match into view, and Escape clears the filter instead of closing the dialog.',
@@ -3672,6 +3673,118 @@ function avatarCropCentered(naturalW, naturalH, baseScale, zoom, viewport) {
 }
 /* AVATAR-CROP-END */
 
+/* FIELD-GEN-START */
+// G10: a sparkle beside an editor field writes just that field, reading the rest
+// of the card for context. Everything the prompt and the cleanup depend on lives
+// here so it can be tested without React.
+const FIELD_GEN_SPECS = [
+  { key: 'firstMessage', label: 'First Message', guide: 'the character\u2019s opening message to {{user}} \u2014 vivid, in character, 2-4 sentences, *asterisks* for actions, and it must give {{user}} something to answer' },
+  { key: 'description', label: 'Description', guide: 'physical appearance, background and history in 2-4 sentences of prose' },
+  { key: 'personality', label: 'Personality', guide: 'traits, mannerisms, quirks and speech patterns in 2-3 sentences' },
+  { key: 'scenario', label: 'Scenario', guide: 'the situation and setting the character is in when a chat opens, in 1-2 sentences' },
+  { key: 'exampleDialogues', label: 'Example Dialogues', guide: '3-4 exchanges showing how the character talks, each turn on its own line, writing {{user}} and {{char}} literally' },
+  { key: 'systemPrompt', label: 'System Prompt', guide: 'short extra instructions for the model when playing this character \u2014 rules and tone, not a retelling of the card' },
+];
+
+function fieldGenFields() {
+  return FIELD_GEN_SPECS.map(f => ({ ...f }));
+}
+
+function fieldGenSpec(key) {
+  const found = FIELD_GEN_SPECS.find(f => f.key === key);
+  return found ? { ...found } : null;
+}
+
+// A field with words in it is rewritten in place; an empty one is written fresh.
+function fieldGenIsImprove(value) {
+  if (Array.isArray(value)) return value.some(v => String(v || '').trim());
+  return !!String(value ?? '').trim();
+}
+
+function fieldGenClip(text, limit) {
+  const t = String(text ?? '').trim();
+  return t.length > limit ? t.slice(0, limit).trimEnd() + '\u2026' : t;
+}
+
+// The other fields, so the new one fits the character instead of inventing a
+// second, unrelated one. Never includes the field being written.
+function fieldGenContext(form, key, limit = 420) {
+  const src = form || {};
+  const parts = [];
+  if (String(src.name || '').trim()) parts.push(`Name: ${String(src.name).trim()}`);
+  if (Array.isArray(src.tags) && src.tags.length) parts.push(`Tags: ${src.tags.join(', ')}`);
+  else if (String(src.tags || '').trim()) parts.push(`Tags: ${String(src.tags).trim()}`);
+  for (const spec of FIELD_GEN_SPECS) {
+    if (spec.key === key) continue;
+    const v = String(src[spec.key] ?? '').trim();
+    if (v) parts.push(`${spec.label}:\n${fieldGenClip(v, limit)}`);
+  }
+  if (String(src.assistStyle || '').trim() && key !== 'assistStyle') parts.push(`Voice notes:\n${fieldGenClip(src.assistStyle, 240)}`);
+  return parts.join('\n\n');
+}
+
+// One JSON object back, one field in it: cheaper and far less likely to drift
+// than asking for the whole card when the user wants one paragraph.
+function fieldGenPrompt(key, form, opts = {}) {
+  const spec = fieldGenSpec(key);
+  if (!spec) throw new Error(`Unknown field: ${key}`);
+  const existing = fieldGenClip(form?.[key], 2400);
+  const improve = fieldGenIsImprove(form?.[key]);
+  const style = String(opts.style || '').trim();
+  const formatHints = String(opts.formatHints || '').trim();
+  const context = fieldGenContext(form, key);
+  const system = [
+    'You are a character designer for AI roleplay. You write ONE field of one character card, matching the voice and style of the fields you are given as context.',
+    style ? `The author's style guidelines:\n${style}` : '',
+    formatHints,
+    `The field you are writing is ${spec.label}: ${spec.guide}.`,
+    'Rules:',
+    '- Stay consistent with every fact in the context. Never rename the character or contradict a relationship, setting or detail.',
+    '- Do not mention that this is a card, a field or an AI. Write the finished prose, not notes.',
+    '- Return ONLY raw JSON: one object with one key, the field name, whose value is a single JSON string. No markdown, no code fences, no commentary.',
+  ].filter(Boolean).join('\n\n');
+
+  const user = [
+    context ? `The character so far:\n\n${context}` : `The character so far:\n\nName: ${String(form?.name || '').trim() || '(unnamed)'}`,
+    improve
+      ? `Existing ${spec.label}:\n\n${existing}\n\nRewrite this ${spec.label.toLowerCase()}. Keep every established fact, name and detail; improve the craft, freshness and specificity. Keep roughly the same length.`
+      : `Write the ${spec.label.toLowerCase()} for this character. Make it specific and three-dimensional rather than generic.`,
+    `Return JSON: {"${spec.key}": "..."}`,
+  ].join('\n\n');
+
+  return { system, user, improve, field: spec.key, label: spec.label };
+}
+
+// Models wrap JSON strings oddly (fences, a repeated label, smart quotes), so
+// every value goes through here before it reaches the editor.
+function fieldGenClean(key, value) {
+  if (value == null) return '';
+  let text = Array.isArray(value) ? value.map(v => String(v ?? '')).filter(v => v.trim()).join('\n\n') : String(value);
+  text = text.replace(/\r\n?/g, '\n').trim();
+  const fence = text.match(/^```[a-zA-Z]*\n([\s\S]*?)\n?```$/);
+  if (fence) text = fence[1].trim();
+  const spec = fieldGenSpec(key);
+  if (spec) {
+    const esc = t => t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const label = new RegExp(`^[*_\\s]*(?:${esc(spec.label)}|${esc(spec.key)})[*_\\s]*:?[*_\\s]*:?\\s*`, 'i');
+    text = text.replace(label, '').trim();
+  }
+  // Only a matching pair of wrapping quotes is a wrapper; a line of dialogue
+  // legitimately ends with a closing quote of its own.
+  const wrapped = text.match(/^(["'\u201c\u2018])([\s\S]*)(["'\u201d\u2019])$/);
+  if (wrapped) text = wrapped[2].trim();
+  return text.replace(/\n{3,}/g, '\n\n').trim();
+}
+
+// The editor's form state is flat strings; this keeps the write in one place so
+// the caller cannot forget the tags/array shape.
+function fieldGenApply(form, key, value) {
+  const spec = fieldGenSpec(key);
+  if (!spec) return { ...(form || {}) };
+  return { ...(form || {}), [key]: fieldGenClean(key, value) };
+}
+/* FIELD-GEN-END */
+
 /* ASSIST-STYLE-START */
 // G8: a character can carry its own voice, which wins over the global style
 // guidelines. Everything that builds prose (replies, assists) resolves the
@@ -4893,6 +5006,7 @@ Object.assign(window, {
   groupContinueSpeaker,
   assistStyleFor, assistPrefsNormalize, assistPrefsPatch,
   avatarCropZoom, avatarCropClamp, avatarCropCentered, AVATAR_CROP_MIN_ZOOM, AVATAR_CROP_MAX_ZOOM,
+  fieldGenFields, fieldGenSpec, fieldGenIsImprove, fieldGenContext, fieldGenPrompt, fieldGenClean, fieldGenApply,
   assistFeedbackAdd, assistFeedbackBlock, AUDIT_FIELDS, auditCardPrompt, normalizeAuditFindings,
   auditDriftPrompt, normalizeDriftFindings, DISTILL_FIELDS, distillChatPrompt, normalizeDistilledFields,
   FRAGMENT_TONES, fragmentToneHint, fragmentPrompt, fragmentSplice,
