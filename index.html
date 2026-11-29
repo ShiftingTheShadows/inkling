@@ -554,7 +554,22 @@ body.reduce-motion .search-status { animation: none; }
 .assist-msg.user .assist-msg-text { background: var(--accent3); color: var(--accent); border-color: var(--accent3); }
 .assist-msg.assistant .assist-msg-text { background: var(--surface2); }
 .assist-chat-input { display: flex; gap: 6px; align-items: stretch; }
-.assist-edits { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 2px; }
+.assist-edits { display: flex; flex-direction: column; gap: 6px; margin-top: 4px; }
+.assist-edits-head { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.assist-edits-title { font-size: 8.5px; font-weight: 700; letter-spacing: 0.1em; color: var(--text3); margin-right: auto; }
+.assist-edit-block { display: flex; flex-direction: column; gap: 4px; border: 1px solid var(--border2); background: var(--surface2); padding: 6px 7px; }
+.assist-edit-block-head { display: flex; align-items: center; gap: 6px; }
+.assist-edit-field { font-size: 9px; font-weight: 700; letter-spacing: 0.09em; color: var(--accent2); margin-right: auto; }
+.assist-edit-chip.apply { color: var(--accent); border-color: var(--accent3); }
+.assist-edit-block .assist-diff { max-height: 170px; overflow-y: auto; font-size: 11.5px; }
+.assist-review-strip { max-height: 200px; overflow-y: auto; display: flex; flex-direction: column; gap: 8px; padding-top: 8px; }
+.assist-chat-body.with-review { max-height: 150px; }
+/* G19: the affordance for a text selection inside a message */
+.assist-sel-btn { position: fixed; transform: translate(-50%, -100%); z-index: 420; padding: 5px 9px; font-family: var(--font); font-size: 9px; font-weight: 700; letter-spacing: 0.08em; color: #08090c; background: var(--accent); border: 1px solid var(--accent); box-shadow: 0 6px 20px rgba(0,0,0,0.5); cursor: pointer; }
+.assist-sel-btn:hover { background: var(--accent2); }
+.assist-target { display: flex; align-items: center; gap: 6px; margin: 7px 10px 0; padding: 5px 7px; border: 1px dashed var(--accent3); background: var(--accent3); font-size: 8.5px; letter-spacing: 0.08em; }
+.assist-target-label { color: var(--accent); font-weight: 700; }
+.assist-target-kind { color: var(--text3); }
 .assist-edit-chip { font-family: var(--font); font-size: 10px; font-weight: 700; letter-spacing: 0.04em;
   padding: 3px 8px; background: var(--surface2); color: var(--accent2); border: 1px solid var(--border2);
   cursor: pointer; transition: all 0.1s; }
@@ -1551,6 +1566,9 @@ body.ui-modern .history-session { border-radius: var(--ui-r-md); background: var
 body.ui-modern .assist-msg-text { border-radius: var(--ui-r-sm); padding: 9px 12px; }
 body.ui-modern .assist-msg.user .assist-msg-text { background: color-mix(in oklab, var(--accent) 14%, transparent); color: var(--text); border-color: color-mix(in oklab, var(--accent) 28%, transparent); }
 body.ui-modern .assist-edit-chip, body.ui-modern .assist-msg-action { border-radius: var(--ui-r-xs); }
+body.ui-modern .assist-edit-block { border-radius: var(--ui-r-sm); border-color: var(--ui-line); background: var(--ui-card); }
+body.ui-modern .assist-sel-btn { border-radius: 999px; }
+body.ui-modern .assist-target { border-radius: var(--ui-r-xs); }
 body.ui-modern .assist-chat-body { border-radius: var(--ui-r-md); border-color: var(--ui-line); background: color-mix(in oklab, var(--bg) 60%, var(--surface2)); }
 body.ui-modern .chat-tool-block { border-radius: var(--ui-r-md); background: var(--ui-card); border-color: var(--ui-line); padding: 11px 13px; }
 body.ui-modern .chat-tool-error { border-radius: var(--ui-r-sm); border-color: color-mix(in oklab, var(--danger) 55%, transparent); background: color-mix(in oklab, var(--danger) 8%, transparent); color: color-mix(in oklab, var(--danger) 80%, var(--text)); }

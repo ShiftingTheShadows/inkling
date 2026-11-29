@@ -4,6 +4,7 @@ const { AppCtx, S, genId, estimateTokens, contextTokensFromMessages, modelContex
   assistReviewNext, assistReviewText, assistReviewCycle,
   assistScopeFromDraft, assistScopeSplice, assistTonePresets, assistToneHint,
   assistDiff, assistDiffStats, assistCleanText, assistStreamText,
+  assistSelectionIn, assistMessageTarget, assistTargetSplice,
   groupContinueSpeaker,
   nextGroupSpeaker, parseDirectorChoice, normalizeGroupReplies, formatTime, renderMarkdown, renderChatMarkdown, charBg, charFg, callAI, buildSystemPrompt, summarizeMessages, compressImage, downloadCharJson, downloadCharPng, avatarPx, providerProfile, shouldAutoSummarize, utilitySettings, chatToMarkdown, chatToJson, chatToHtml,
   sceneBeats, distillChatPrompt, normalizeDistilledFields, auditDriftPrompt, normalizeDriftFindings,
@@ -86,7 +87,7 @@ function SearchSources({ search, streaming }) {
   );
 }
 
-function Message({ msg, char, settings, isStreaming, isLatest, grouped, onDelete, onCopy, onRegen, onRegenGuided, onEdit, onInPlace, onBranch, onPin, onChoice, onResizeTextbox, onFix, present }) {
+function Message({ msg, char, settings, isStreaming, isLatest, grouped, onDelete, onCopy, onRegen, onRegenGuided, onEdit, onInPlace, onBranch, onPin, onChoice, onResizeTextbox, onFix, onAssist, present }) {
   const isUser = msg.role === 'user';
   const isNarrator = msg.narrator;
   const author = isNarrator ? 'NARRATOR' : (isUser ? (settings?.activePersona?.name || 'You') : char.name);
@@ -272,6 +273,10 @@ function Message({ msg, char, settings, isStreaming, isLatest, grouped, onDelete
             </div>
           )}
           <div className="msg-actions">
+            {/* G19: any message in the transcript can be the assist's source. */}
+            <button className="msg-action-btn" onClick={() => onAssist?.(msg.id)} title="Assist this message — rewrite it as a diff">
+              <svg width="11" height="11" viewBox="0 0 24 24" fill="none"><path d="M12 3L13.4 8.6L19 10L13.4 11.4L12 17L10.6 11.4L5 10L10.6 8.6L12 3Z" stroke="currentColor" strokeWidth="1.7" strokeLinejoin="round"/><path d="M18.5 15.5L19.2 18.3L22 19L19.2 19.7L18.5 22.5L17.8 19.7L15 19L17.8 18.3L18.5 15.5Z" fill="currentColor"/></svg>
+            </button>
             <button className="msg-action-btn" onClick={() => onPin?.(msg.id)} title={msg.pinned ? 'Unpin from context' : 'Pin to context'}>
               {msg.pinned ? '📌' : <svg width="11" height="11" viewBox="0 0 24 24" fill="none"><path d="M12 17V22M8 7L8 11L4 14V16H20V14L16 11L16 7L18 5H6L8 7Z" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round"/></svg>}
             </button>
@@ -658,6 +663,10 @@ function ChatView() {
   const [assistDir, setAssistDir] = useState('');
   const [assistLen, setAssistLen] = useState('medium');
   const [assistTone, setAssistTone] = useState('');
+  // G19: which message the assist is working on, if not the composer, plus the
+  // little button that appears when text is selected inside the transcript.
+  const [msgTarget, setMsgTarget] = useState(null);
+  const [selBar, setSelBar] = useState(null);
   // F3: a beat preview for the draft, F7: the scene map, F5: card-from-chat,
   // F2: the voice drift check. All four are chat-side and throwaway, so they
   // live here rather than in a global modal.
@@ -735,6 +744,8 @@ function ChatView() {
     setAssistReview(null);
     setAssistLive(null);
     setAssistOpen(false);
+    setMsgTarget(null);
+    setSelBar(null);
     // Facts are per chat: switching characters must never carry them across.
     setFacts(char?.id ? S.facts(char.id) : []);
     setFactDraft('');
@@ -794,11 +805,34 @@ function ChatView() {
     return () => window.removeEventListener('keydown', fn);
   }, [ctx.currentChar]);
 
+  // G19: selecting text inside a message offers that text to the assist. Only a
+  // selection that lives inside one message counts — a drag across two replies
+  // has no single source to rewrite.
+  useEffect(() => {
+    const onUp = () => setTimeout(() => {
+      const sel = window.getSelection();
+      if (!sel || sel.isCollapsed || !sel.rangeCount) { setSelBar(null); return; }
+      const range = sel.getRangeAt(0);
+      const node = range.commonAncestorContainer;
+      const el = node.nodeType === 1 ? node : node.parentElement;
+      const host = el?.closest?.('[data-msg-id]');
+      const text = sel.toString().trim();
+      if (!host || text.length < 2) { setSelBar(null); return; }
+      const rect = range.getBoundingClientRect();
+      if (!rect.width && !rect.height) { setSelBar(null); return; }
+      setSelBar({ x: rect.left + rect.width / 2, y: rect.top, text, msgId: host.dataset.msgId });
+    }, 0);
+    document.addEventListener('mouseup', onUp);
+    document.addEventListener('touchend', onUp);
+    return () => { document.removeEventListener('mouseup', onUp); document.removeEventListener('touchend', onUp); };
+  }, []);
+
   const draftSaveTimer = useRef(null);
   const updateInput = v => {
     // G1: a review only applies to the draft it was generated from — editing
-    // the composer meanwhile means the user moved on, so drop the offer.
-    if (assistReview && v !== assistReview.original) setAssistReview(null);
+    // the composer meanwhile means the user moved on, so drop the offer. A
+    // review of a message is not about the draft at all and stays put.
+    if (assistReview && !assistReview.target && v !== assistReview.original) setAssistReview(null);
     setInputVal(v);
     if (!char) return;
     clearTimeout(draftSaveTimer.current);
@@ -1371,12 +1405,15 @@ function ChatView() {
 
   const assist = async (mode, opts = {}) => {
     if (generating || aiAssisting) return;
-    const originalDraft = inputVal;
-    // G2: read the composer selection now — the popover takes focus before the
+    // G19: a message the user picked (whole, or a selected span of it) replaces
+    // the composer as the thing being rewritten.
+    const target = mode === 'enhance' ? (opts.target ?? msgTarget) : null;
+    const originalDraft = target ? target.base : inputVal;
+    // G2: read the composer selection now — the panel takes focus before the
     // request runs — and only Enhance rewrites a fragment.
     const composerEl = inputRef.current;
     const scope = mode === 'enhance'
-      ? assistScopeFromDraft(inputVal, composerEl?.selectionStart ?? 0, composerEl?.selectionEnd ?? 0)
+      ? (target ? target.scope : assistScopeFromDraft(inputVal, composerEl?.selectionStart ?? 0, composerEl?.selectionEnd ?? 0))
       : null;
     const tone = mode === 'enhance' ? (opts.tone || '') : '';
     const direction = (opts.direction || '').trim();
@@ -1412,8 +1449,13 @@ function ChatView() {
 
       } else if (mode === 'enhance') {
         const scoped = !!scope?.scoped;
-        const draft = (scoped ? scope.text : inputVal).trim();
-        if (!draft) { ctx.addToast('Type something to enhance first', 'warning'); setAiAssisting(null); return; }
+        // G19: the thing being rewritten is the message when one is targeted —
+        // the composer can be empty while a reply is on the table.
+        const draft = (scoped ? scope.text : originalDraft).trim();
+        if (!draft) {
+          ctx.addToast(target ? 'That message has no text to rewrite' : 'Type something to enhance first', 'warning');
+          return;
+        }
         const history = messages.slice(-6).map(m => {
           const t = typeof m.content === 'string' ? m.content : m.content?.find?.(c=>c.type==='text')?.text||'';
           return `${m.role === 'user' ? (activePersona?.name||'You') : char.name}: ${t}`;
@@ -1422,13 +1464,17 @@ function ChatView() {
         // A scoped rewrite has to be a drop-in replacement for the selection, so
         // the prompt asks for the fragment alone and the rest of the draft is
         // never sent as the thing to rewrite.
+        // G19: name what is being rewritten — a message from the transcript
+        // reads differently from a draft the user has not sent yet.
+        const where = target ? `a passage from ${target.author}'s message in an ongoing roleplay` : "the user's draft message";
         const sysMsg = scoped
-          ? `You are a creative writing assistant. Rewrite ONLY the fragment the user selected from their roleplay message. The reply must be a drop-in replacement for that fragment: same core intent and point of view, no greeting, no label, no quotes, no surrounding text. ${lengthHint}${dirHint}${toneHint}${styleHint}\n\nReturn ONLY the rewritten fragment — no explanation, no quotes.`
-          : `You are a creative writing assistant. Enhance the user's draft message for a roleplay — make it more vivid, expressive and immersive while keeping the same core intent. ${lengthHint}${dirHint}${toneHint}${styleHint}\n\nReturn ONLY the enhanced message — no explanation, no quotes.`;
+          ? `You are a creative writing assistant. Rewrite ONLY the fragment the user selected from ${where}. The reply must be a drop-in replacement for that fragment: same core intent and point of view, no greeting, no label, no quotes, no surrounding text. ${lengthHint}${dirHint}${toneHint}${styleHint}\n\nReturn ONLY the rewritten fragment — no explanation, no quotes.`
+          : `You are a creative writing assistant. Enhance ${where} — make it more vivid, expressive and immersive while keeping the same core intent. ${lengthHint}${dirHint}${toneHint}${styleHint}\n\nReturn ONLY the enhanced text — no explanation, no quotes.`;
         const fakeChar = { name: 'Assistant', description: '', personality: '', scenario: '', firstMessage: '', exampleDialogues: '', systemPrompt: '' };
+        const label = target ? `The text (${target.author}'s message)` : 'My draft';
         const fakeMsgs = [{ role: 'user', content: scoped
-          ? `Recent context:\n${history}\n\nMy draft: "${inputVal.trim()}"\n\nRewrite only this fragment: "${draft}"`
-          : `Recent context:\n${history}\n\nMy draft: "${draft}"\n\nEnhance it.` }];
+          ? `Recent context:\n${history}\n\n${label}: "${originalDraft.trim()}"\n\nRewrite only this fragment: "${draft}"`
+          : `Recent context:\n${history}\n\n${label}: "${draft}"\n\nEnhance it.` }];
         result = await callAI(fakeMsgs, fakeChar, settingsNow, onAssistChunk, { system: sysMsg, signal: ctl.signal });
 
       } else if (mode === 'continue') {
@@ -1493,6 +1539,7 @@ function ChatView() {
           mode, direction, length, original: originalDraft, text: clean, retry: !!opts.retry,
           ...(scope ? { scope } : {}),
           ...(tone ? { tone } : {}),
+          ...(target ? { target } : {}),
         }));
         if (ctl.signal.aborted) ctx.addToast(clean ? 'Stopped — kept what had arrived' : 'Assist stopped', 'info');
       }
@@ -1513,10 +1560,18 @@ function ChatView() {
     const v = assistReviewText(assistReview);
     // G2: a fragment rewrite goes back over the span it was generated for, so
     // the rest of the draft and the text around it are untouched.
-    const out = assistScopeSplice(assistReview.original, assistReview.scope, v);
+    const out = assistTargetSplice(assistReview.target, v);
     const scoped = !!assistReview.scope?.scoped;
+    const targetId = assistReview.target?.msgId;
     setAssistReview(null);
     setAssistOpen(false);
+    // G19: a message rewrite lands in the transcript, through the same in-place
+    // edit path the message editor uses (so the edit is marked and saved).
+    if (assistReview.target) {
+      setMsgTarget(null);
+      if (targetId) editInPlace(targetId, out.value);
+      return;
+    }
     updateInput(out.value);
     requestAnimationFrame(() => {
       const ta = inputRef.current;
@@ -1530,7 +1585,7 @@ function ChatView() {
 
   const retryAssist = () => {
     if (!assistReview || aiAssisting || generating) return;
-    assist(assistReview.mode, { direction: assistReview.direction, length: assistReview.length, tone: assistReview.tone, retry: true });
+    assist(assistReview.mode, { direction: assistReview.direction, length: assistReview.length, tone: assistReview.tone, target: assistReview.target, retry: true });
   };
 
   // Slash command handler
@@ -1575,6 +1630,22 @@ function ChatView() {
   // chapters, and a chapter should still know about messages search hides.
   const chapters = buildChapters(messages);
   const chapterOf = new Map(chapters.map(c => [c.msgId, c]));
+
+  // G19: what the panel is working on — the message the user picked, or the
+  // draft in the composer.
+  const assistSource = msgTarget ? msgTarget.base : inputVal;
+  const pickMessageTarget = (msgId, selection = '') => {
+    const msg = messages.find(m => m.id === msgId);
+    if (!msg) return;
+    const author = msg.role === 'user'
+      ? (settings?.activePersona?.name || 'You')
+      : (msg.narrator ? 'Narrator' : char.name);
+    setMsgTarget(assistMessageTarget(textOf(msg), selection, { msgId, author }));
+    setAssistMode('enhance');
+    setAssistOpen(true);
+    setSelBar(null);
+    window.getSelection()?.removeAllRanges?.();
+  };
 
   const runDistill = async () => {
     if (distill?.busy) return;
@@ -1865,6 +1936,7 @@ function ChatView() {
               onChoice={sendChoice}
               onResizeTextbox={resizeTextbox}
               onFix={() => ctx.openModal('settings')}
+              onAssist={pickMessageTarget}
               present={present}
             />}
             </React.Fragment>
@@ -1885,9 +1957,19 @@ function ChatView() {
             <div className="assist-side-modes">
               {[['write', 'WRITE'], ['enhance', 'ENHANCE'], ['continue', 'CONTINUE'], ['impersonate', 'IMPERSONATE']].map(([m, label]) => (
                 <button key={m} type="button" className={`assist-mode${assistMode === m ? ' active' : ''}`}
-                  title={ASSIST_MODE_HINTS[m]} onClick={() => { setAssistMode(m); setAssistDir(''); }}>{label}</button>
+                  title={ASSIST_MODE_HINTS[m]}
+                  onClick={() => { setAssistMode(m); setAssistDir(''); if (m !== 'enhance') setMsgTarget(null); }}>{label}</button>
               ))}
             </div>
+            {msgTarget && (
+              <div className="assist-target">
+                <span className="assist-target-label">ON {msgTarget.author.toUpperCase()}</span>
+                <span className="assist-target-kind">{msgTarget.selected ? 'SELECTED TEXT' : 'WHOLE MESSAGE'}</span>
+                <button className="btn-icon" style={{ width: 18, height: 18, fontSize: 13, marginLeft: 'auto' }}
+                  title="Work on the composer again"
+                  onClick={() => { setMsgTarget(null); setAssistReview(r => (r && r.target ? null : r)); }}>×</button>
+              </div>
+            )}
             <div className="assist-stage">
               {assistLive ? (
                 <>
@@ -1907,7 +1989,12 @@ function ChatView() {
                 <div className="assist-review">
                   <div className="assist-review-head">
                     <span className="assist-review-label">
-                      ✦ {assistReview.mode === 'write' ? 'WRITE FOR ME' : assistReview.mode === 'enhance' ? (assistReview.scope?.scoped ? 'ENHANCED FRAGMENT' : 'ENHANCED DRAFT') : 'IMPERSONATION'}
+                      ✦ {assistReview.mode === 'write' ? 'WRITE FOR ME'
+                        : assistReview.mode === 'enhance'
+                          ? (assistReview.target
+                            ? (assistReview.scope?.scoped ? 'REWRITTEN PASSAGE' : 'REWRITTEN MESSAGE')
+                            : (assistReview.scope?.scoped ? 'ENHANCED FRAGMENT' : 'ENHANCED DRAFT'))
+                          : 'IMPERSONATION'}
                     </span>
                     <span className="assist-review-count">{assistReview.index + 1}/{assistReview.variants.length}</span>
                     <button className="btn-icon" style={{ width: 20, height: 20, fontSize: 15 }} title="Previous variant"
@@ -1923,7 +2010,8 @@ function ChatView() {
                   />
                   <div className="assist-review-actions">
                     <button className="btn-primary btn-sm" onClick={acceptAssist}>
-                      {assistReview.scope?.scoped ? 'REPLACE FRAGMENT · CTRL+↵' : 'ACCEPT · CTRL+↵'}
+                      {assistReview.target ? (assistReview.scope?.scoped ? 'REPLACE IN MESSAGE · CTRL+↵' : 'UPDATE MESSAGE · CTRL+↵')
+                        : assistReview.scope?.scoped ? 'REPLACE FRAGMENT · CTRL+↵' : 'ACCEPT · CTRL+↵'}
                     </button>
                     <button className="btn-secondary btn-sm" onClick={retryAssist} disabled={!!aiAssisting || generating}>
                       {aiAssisting ? '⟳ GENERATING…' : 'TRY AGAIN'}
@@ -1934,8 +2022,8 @@ function ChatView() {
               ) : (
                 <>
                   <div className="assist-stage-label">NO SUGGESTION YET<span className="assist-stage-hint">{ASSIST_MODE_HINTS[assistMode]}</span></div>
-                  {inputVal.trim()
-                    ? <div className="assist-draft"><span className="assist-draft-label">YOUR DRAFT</span>{inputVal}</div>
+                  {assistSource.trim()
+                    ? <div className="assist-draft"><span className="assist-draft-label">{msgTarget ? msgTarget.author.toUpperCase() : 'YOUR DRAFT'}</span>{assistSource}</div>
                     : <div className="assist-side-empty">Pick a length and an optional direction, then run. The suggestion streams in here as green additions and red removals, so you can read the change before it touches your draft.</div>}
                 </>
               )}
@@ -1987,6 +2075,17 @@ function ChatView() {
           <VariationsPanel messages={messages} char={char} settings={settings} onClose={() => setShowVarPanel(false)} onUse={useVariation} addToast={ctx.addToast} />
         )}
       </div>
+
+      {/* G19: a selection inside a message can become the assist's source. */}
+      {selBar && (
+        <button
+          type="button" className="assist-sel-btn"
+          style={{ left: selBar.x, top: selBar.y }}
+          onMouseDown={e => e.preventDefault()}
+          onClick={() => pickMessageTarget(selBar.msgId, selBar.text)}
+          title="Rewrite this selection as a green/red diff"
+        >✦ ASSIST SELECTION</button>
+      )}
 
       {/* F7: scene map — one entry per spoken beat and scene break */}
       {sceneMapOpen && (
@@ -2510,4 +2609,4 @@ function ChatView() {
   );
 }
 
-Object.assign(window, { WelcomeScreen, ChatView, UserAvatar });
+Object.assign(window, { WelcomeScreen, ChatView, UserAvatar, AssistDiffView });

@@ -4,7 +4,7 @@ const { AppCtx, S, genId, charBg, charFg, GistSync, RailwaySync, SyncCrypto, nor
   validateTextboxFont, isMonospaceMetrics, applyTextboxFont, textboxFontMetrics, TEXTBOX_FONT_MAX_BYTES,
   callAI, compressImage, uploadImage, CHANGELOG, testProvider,
   assistFeedbackAdd, assistFeedbackBlock, classifyAIError, auditCardPrompt, normalizeAuditFindings,
-  partialJsonFields, utilitySettings } = window;
+  partialJsonFields, utilitySettings, AssistDiffView } = window;
 
 // Shared stroke-icon set for the command palette — same visual language as the
 // topbar/sidebar icon buttons, instead of mismatched ASCII/unicode/emoji glyphs.
@@ -1332,6 +1332,26 @@ function CharAIAssist({ form, setForm, onClose, chatMsgs = [], setChatMsgs = () 
   };
   const applyAllEdits = edits => { Object.entries(edits).forEach(([k, v]) => applyEdit(k, v)); };
 
+  // G19: a proposed edit is reviewed as a green/red diff before it lands — the
+  // same reading as the chat assist, so rewriting a whole field is never blind.
+  // Applying or dismissing one field removes just that proposal; the rest stay
+  // open until they are dealt with too.
+  const resolveEdits = (index, keys = null) => {
+    setChatMsgs(prev => {
+      const n = [...prev];
+      const m = n[index];
+      if (!m?.edits) return prev;
+      const left = { ...m.edits };
+      (keys || Object.keys(left)).forEach(k => { delete left[k]; });
+      const { edits: _dropped, ...rest } = m;
+      n[index] = Object.keys(left).length ? { ...m, edits: left } : rest;
+      persistChat(n);
+      return n;
+    });
+  };
+  const applyAndResolve = (index, field, value) => { applyEdit(field, value); resolveEdits(index, [field]); };
+  const applyEveryEdit = (index, edits) => { applyAllEdits(edits); resolveEdits(index); };
+
   // Persist a completed turn, not every streamed token (which would write IDB
   // and schedule a sync hundreds of times per reply).
   const persistChat = msgs => { if (form.id) S.saveAssistChat(form.id, msgs); };
@@ -1912,7 +1932,7 @@ EDIT RULES — this is an edit, not a rewrite:
 
       {mode === 'chat' && (
         <div className="assist-chat">
-          <div className="assist-chat-body" ref={chatBodyRef}>
+          <div className={`assist-chat-body${chatMsgs.some(m => m && m.edits) ? ' with-review' : ''}`} ref={chatBodyRef}>
             {chatMsgs.length === 0 && (
               <div className="assist-chat-empty">
                 Talk through your character — concept, vibe, backstory, how they talk.
@@ -1949,19 +1969,6 @@ EDIT RULES — this is an edit, not a rewrite:
                   ) : (
                     <div className="assist-msg-text">{m.content || (isLive ? '…' : '')}</div>
                   )}
-                  {m.edits && !editingThis && (
-                    <div className="assist-edits">
-                      {Object.entries(m.edits).map(([k, v]) => (
-                        <button key={k} className="assist-edit-chip" title={Array.isArray(v) ? `${v.length} greeting(s)` : String(v).slice(0, 200)}
-                          onClick={() => applyEdit(k, v)}>
-                          ✎ {EDITABLE[k] || k}{k === 'alternateGreetings' ? ` +${v.length}` : ''}
-                        </button>
-                      ))}
-                      {Object.keys(m.edits).length > 1 && (
-                        <button className="assist-edit-chip all" onClick={() => applyAllEdits(m.edits)}>✓ Apply all</button>
-                      )}
-                    </div>
-                  )}
                   {!editingThis && !isLive && (
                     <div className="assist-msg-actions">
                       {m.role === 'user' && (
@@ -1978,6 +1985,36 @@ EDIT RULES — this is an edit, not a rewrite:
               );
             })}
           </div>
+          {/* G19: proposals live outside the chat scroller, so a rewrite of a
+              whole field is always readable before it is applied — not squeezed
+              into the message and scrolled past. */}
+          {chatMsgs.some(m => m && m.edits) && (
+            <div className="assist-review-strip">
+              {chatMsgs.map((m, i) => (m && m.edits) ? (
+                <div key={i} className="assist-edits">
+                  <div className="assist-edits-head">
+                    <span className="assist-edits-title">PROPOSED EDITS · {Object.keys(m.edits).length}</span>
+                    {Object.keys(m.edits).length > 1 && (
+                      <button className="assist-edit-chip all" onClick={() => applyEveryEdit(i, m.edits)}>✓ APPLY ALL</button>
+                    )}
+                    <button className="assist-edit-chip" onClick={() => resolveEdits(i)} title="Discard every proposal">DISMISS</button>
+                  </div>
+                  {Object.entries(m.edits).map(([k, v]) => (
+                    <div key={k} className="assist-edit-block">
+                      <div className="assist-edit-block-head">
+                        <span className="assist-edit-field">{EDITABLE[k] || k}{k === 'alternateGreetings' ? ` · ${v.length}` : ''}</span>
+                        <button className="assist-edit-chip apply" onClick={() => applyAndResolve(i, k, v)}>APPLY</button>
+                      </div>
+                      <AssistDiffView
+                        base={fieldValText(k, form[k])}
+                        next={Array.isArray(v) ? v.join('\n\n') : v}
+                      />
+                    </div>
+                  ))}
+                </div>
+              ) : null)}
+            </div>
+          )}
           <div className="assist-chat-input">
             <textarea
               className="form-textarea" rows={2} value={chatInput}

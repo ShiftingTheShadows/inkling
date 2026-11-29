@@ -695,6 +695,8 @@ const CHANGELOG = [
     version: '2026-11-29',
     date: 'Nov 29, 2026',
     items: [
+      'New: the AI assist can work on a message, not just your draft. Every message in the transcript has a ✦ action, and selecting text inside a reply offers ASSIST SELECTION where your cursor is — either way the sidebar names who wrote it, shows the rewrite as a green/red diff, and ACCEPT / UPDATE MESSAGE writes it back into that message in place (the rest of the transcript is untouched).',
+      'New: the character AI assist proposes edits as diffs too. Instead of a row of Apply chips, each proposed field shows its current text against the new text — additions green, removals struck red, with word counts — and APPLY ALL, per-field APPLY and DISMISS sit in a review strip under the conversation so a whole rewritten field can be read before it lands.',
       'New: the AI assist is a sidebar now. Open it from the sparkle in the chat header (or Ctrl+.), keep it open while you write, and pick write, enhance, continue or impersonate inside it instead of hunting for a popover. It streams as it thinks — you watch the suggestion arrive instead of waiting on a spinner — and STOP keeps whatever had already come through.',
       'New: assist suggestions show as a real edit: additions in green, removals in red, unchanged prose left alone, with +n / −n word counts. The diff is computed from the plain text the model returns, so a suggestion cannot come out mangled because the model mis-formatted it; ACCEPT, TRY AGAIN (last three kept) and KEEP ORIGINAL still decide what touches your draft.',
       'New: chapters for long chats. The transcript is split at scene breaks (---) and, where there are none, every twelve turns, and each chapter is named after the first thing said in it. A slim header pinned to the top of the chat names the chapter you are reading and opens the list; a divider marks each new chapter inline, and clicking an entry jumps to where it starts.',
@@ -3238,13 +3240,19 @@ async function downloadCharPng(char) {
 // draft that must survive, `variants` keeps the last three generations and
 // `index` is the one on screen. `retry` appends to the same review; any other
 // request starts a fresh one for the new options.
-function assistReviewNext(prev, { mode = '', direction = '', length = 'medium', original = '', text = '', retry = false } = {}) {
+function assistReviewNext(prev, { mode = '', direction = '', length = 'medium', original = '', text = '', retry = false, scope = null, target = null } = {}) {
   if (!text || !String(text).trim()) return prev;
   if (retry && prev && prev.mode === mode) {
     const variants = [...prev.variants, text].slice(-3);
     return { ...prev, variants, index: variants.length - 1 };
   }
-  return { mode, direction, length, original, variants: [text], index: 0 };
+  // G2/G19: the span and the message being rewritten belong to the review —
+  // without them Accept would replace the whole draft or whole message.
+  return {
+    mode, direction, length, original, variants: [text], index: 0,
+    ...(scope ? { scope } : {}),
+    ...(target ? { target } : {}),
+  };
 }
 
 function assistReviewText(review) {
@@ -3435,6 +3443,46 @@ function assistStreamText(raw) {
     .replace(/^\s*["“']/, '');
 }
 /* ASSIST-DIFF-END */
+
+/* ASSIST-TARGET-START */
+// G19: the assist used to work on the composer only. A message in the
+// transcript is a source too — select part of a reply and the same diff/accept
+// cycle applies to that message instead of the draft. The rendered transcript
+// is not the source text (the beat renderer adds its own quote glyphs and drops
+// markdown), so the selected string is located in the message's own text and
+// the whole message is used when it cannot be found — never a guessed span.
+function assistSelectionIn(base, selection) {
+  const text = String(base ?? '');
+  const sel = String(selection ?? '').trim();
+  if (!sel) return { start: 0, end: text.length, matched: false };
+  const at = text.indexOf(sel);
+  if (at === -1) return { start: 0, end: text.length, matched: false };
+  return { start: at, end: at + sel.length, matched: true };
+}
+
+function assistMessageTarget(base, selection, meta = {}) {
+  const text = String(base ?? '');
+  const hit = assistSelectionIn(text, selection);
+  return {
+    kind: 'message',
+    msgId: meta.msgId || '',
+    author: meta.author || 'the character',
+    base: text,
+    selected: hit.matched,
+    // Only a located selection scopes the rewrite; otherwise the target is the
+    // whole message, which `assistScopeSplice` replaces outright.
+    scope: hit.matched
+      ? assistScopeFromDraft(text, hit.start, hit.end)
+      : { scoped: false, text, start: 0, end: text.length },
+  };
+}
+
+function assistTargetSplice(target, replacement) {
+  const body = String(replacement ?? '');
+  if (!target || target.kind !== 'message') return { value: body, start: body.length, end: body.length };
+  return assistScopeSplice(target.base, target.scope, body);
+}
+/* ASSIST-TARGET-END */
 
 /* GROUP-CONTINUE-START */
 // G3: continuing a group scene has to run as the member who wrote the line
@@ -3928,6 +3976,7 @@ Object.assign(window, {
   shouldAutoSummarize, utilitySettings,   assistReviewNext, assistReviewText, assistReviewCycle,
   assistScopeFromDraft, assistScopeSplice, assistTonePresets, assistToneHint,
   assistDiff, assistDiffStats, assistCleanText, assistStreamText,
+  assistSelectionIn, assistMessageTarget, assistTargetSplice,
   groupContinueSpeaker,
   assistFeedbackAdd, assistFeedbackBlock, AUDIT_FIELDS, auditCardPrompt, normalizeAuditFindings,
   auditDriftPrompt, normalizeDriftFindings, DISTILL_FIELDS, distillChatPrompt, normalizeDistilledFields,

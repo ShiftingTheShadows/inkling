@@ -359,6 +359,22 @@ user had typed.
   decide what lands, the review is measured against the draft so accepting a fragment rewrite
   only replaces that fragment, and the panel is a full-width drawer on narrow screens. Guarded by
   `test/assist-sidebar.test.js`. *(M)*
+- **G19 — done.** **Assist a message, and diff the character assist.** The sidebar could only
+  edit the composer, so a reply you wanted tightened had to be taken into the message editor
+  first. Every message now has an assist action, and selecting text inside a reply raises an
+  ASSIST SELECTION button at the selection; either way the sidebar shows a target chip naming the
+  message and whether the whole thing or just the selected span is being rewritten, and Accept
+  splices the result back and saves it through the same in-place edit path the message editor
+  uses. Selections are matched against the message's own source text first — the beat renderer
+  adds its own quote glyphs and drops markdown, so a selection that cannot be located falls back
+  to the whole message rather than a wrong span (`assistSelectionIn`, `assistMessageTarget`,
+  `assistTargetSplice`). While wiring this, `assistReviewNext` was found to drop `scope` on a
+  fresh review — a pre-existing bug that made every Accept replace the whole draft — so the
+  reducer now carries the span and the target through, and a retry keeps both. The character AI
+  assist got the same reading: proposed field edits are rendered as `AssistDiffView` diffs
+  (current field vs proposal, +n/−n) in a review strip under the conversation, with APPLY per
+  field, APPLY ALL and DISMISS; applying one field drops only that proposal. Guarded by
+  `test/message-assist.test.js`. *(M)*
 
 ---
 
