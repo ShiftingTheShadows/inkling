@@ -709,6 +709,7 @@ const CHANGELOG = [
     date: 'Nov 29, 2026',
     items: [
       'New: long chats open fast and stay fast — only the last 80 messages are mounted, and scrolling up loads the page above without moving what you are reading. Search still finds every match and every jump still lands.',
+      'Fixed: that paging stays still when the history is not all plain text. An image in a message now reserves its real size before it loads, an image that arrives late (or a message that reflows as you widen the window) is corrected before it paints, and a page that loads above you no longer nudges the line you are reading. Jumping from the palette, search, a chapter or a scene to a message that was not mounted yet mounts it in one step and lands on it — the window is neither shorter nor longer than it should be afterwards.',
       'New: every prose field in the character editor has its own ✦ button. It writes — or rewrites — just that field, reading the rest of the card and your style guidelines as context, and leaves an UNDO beside the label.',
       'New: avatar cropping now works with two fingers — pinch to zoom around the point you pinch, double-click or RESET to start over — and a character whose avatar image no longer loads shows its initials instead of a broken image.',
       'New: a phone layout pass. The app respects the notch and home indicator, keeps the composer above the on-screen keyboard, and the AI assist panel is now a bottom sheet at the foot of the transcript instead of a drawer that covered the composer.',
@@ -3786,13 +3787,118 @@ function fieldGenApply(form, key, value) {
 }
 /* FIELD-GEN-END */
 
+/* IMG-SIZE-START */
+// An attached picture is a data URL, so its real size is known from its own
+// header — before the browser has decoded a single pixel. Reserving that box
+// (`<img width height>`) means a page of history gains no height when the
+// pictures in it finish loading, which is what keeps a reader's place still
+// while they page up. Only the header is read: PNG, GIF, JPEG and WebP all put
+// the dimensions near the front.
+const __imgSizeCache = new Map();
+const IMG_SIZE_CACHE_MAX = 400;
+
+function imageSizeCacheKey(url) {
+  const s = String(url || '');
+  return s.length + ':' + s.slice(0, 48) + ':' + s.slice(-24);
+}
+
+function imageDataBytes(url) {
+  const s = String(url || '');
+  const comma = s.indexOf(',');
+  if (comma < 0) return null;
+  const head = s.slice(0, comma);
+  const body = s.slice(comma + 1);
+  try {
+    let bin;
+    if (/;base64/i.test(head)) bin = atob(body.replace(/\s+/g, ''));
+    else bin = decodeURIComponent(body);
+    const out = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+    return out;
+  } catch (e) {
+    return null;
+  }
+}
+
+function imageSizeValid(w, h) {
+  return w > 0 && h > 0 && w < 100000 && h < 100000 ? { w, h } : null;
+}
+
+// The size an image element should reserve, or null when the bytes cannot be
+// read (a remote URL, a corrupt payload) — the anchor then has to do the work.
+function imageIntrinsicSize(url) {
+  const s = String(url || '');
+  if (!s.startsWith('data:image/')) return null;
+  const key = imageSizeCacheKey(s);
+  if (__imgSizeCache.has(key)) return __imgSizeCache.get(key);
+  const size = imageSizeFromBytes(imageDataBytes(s));
+  if (__imgSizeCache.size >= IMG_SIZE_CACHE_MAX) __imgSizeCache.clear();
+  __imgSizeCache.set(key, size);
+  return size;
+}
+
+function imageSizeFromBytes(b) {
+  if (!b || b.length < 24) return null;
+  // PNG: IHDR is the first chunk, width and height big-endian at 16 and 20.
+  if (b[0] === 0x89 && b[1] === 0x50 && b[2] === 0x4e && b[3] === 0x47) {
+    return imageSizeValid(
+      (b[16] << 24 | b[17] << 16 | b[18] << 8 | b[19]) >>> 0,
+      (b[20] << 24 | b[21] << 16 | b[22] << 8 | b[23]) >>> 0,
+    );
+  }
+  // GIF: logical screen size, little-endian at 6 and 8.
+  if (b[0] === 0x47 && b[1] === 0x49 && b[2] === 0x46) {
+    return imageSizeValid(b[6] | b[7] << 8, b[8] | b[9] << 8);
+  }
+  // JPEG: walk the markers to the first start-of-frame.
+  if (b[0] === 0xff && b[1] === 0xd8) {
+    let i = 2;
+    while (i + 9 < b.length) {
+      if (b[i] !== 0xff) { i++; continue; }
+      const m = b[i + 1];
+      if (m === 0xff) { i++; continue; }
+      if (m === 0xd8 || m === 0x01 || (m >= 0xd0 && m <= 0xd7)) { i += 2; continue; }
+      if (m === 0xd9 || m === 0xda) break;
+      const len = (b[i + 2] << 8) | b[i + 3];
+      if (m >= 0xc0 && m <= 0xcf && m !== 0xc4 && m !== 0xc8 && m !== 0xcc) {
+        return imageSizeValid((b[i + 7] << 8) | b[i + 8], (b[i + 5] << 8) | b[i + 6]);
+      }
+      if (len < 2) break;
+      i += 2 + len;
+    }
+    return null;
+  }
+  // WebP: three container flavours, all of which carry the size up front.
+  if (b[0] === 0x52 && b[1] === 0x49 && b[2] === 0x46 && b[3] === 0x46 && b[8] === 0x57 && b[9] === 0x45 && b[10] === 0x42 && b[11] === 0x50) {
+    const chunk = String.fromCharCode(b[12], b[13], b[14], b[15]);
+    if (chunk === 'VP8 ') {
+      if (!(b[23] === 0x9d && b[24] === 0x01 && b[25] === 0x2a)) return null;
+      return imageSizeValid((b[26] | b[27] << 8) & 0x3fff, (b[28] | b[29] << 8) & 0x3fff);
+    }
+    if (chunk === 'VP8L' && b[20] === 0x2f) {
+      const bits = b[21] | b[22] << 8 | b[23] << 16 | b[24] << 24;
+      return imageSizeValid((bits & 0x3fff) + 1, ((bits >> 14) & 0x3fff) + 1);
+    }
+    if (chunk === 'VP8X') {
+      return imageSizeValid((b[24] | b[25] << 8 | b[26] << 16) + 1, (b[27] | b[28] << 8 | b[29] << 16) + 1);
+    }
+    return null;
+  }
+  return null;
+}
+/* IMG-SIZE-END */
+
 /* WINDOW-START */
 // G11: a long chat renders its tail, not its whole history. The window is a
 // count of messages, so growing it upward costs one slice and no height
 // guessing: whatever is prepended above the viewport is paid for with scrollTop.
 const CHAT_WINDOW_SIZE = 80;   // messages kept mounted by default
-const CHAT_WINDOW_STEP = 60;   // messages added when the top is reached
+const CHAT_WINDOW_STEP = 60;   // messages added when an edge is reached
 const CHAT_WINDOW_LEAD = 4;    // room left above a message we jump to
+const CHAT_ANCHOR_HOLD_MS = 3000;      // how long a held reading position corrects
+const CHAT_ANCHOR_STABLE_FRAMES = 15;  // calm frames before a held position lets go
+const CHAT_ANCHOR_SLOP = 2;            // px of movement that is the reader, not layout
+const CHAT_WINDOW_TAIL = CHAT_WINDOW_SIZE; // room kept below a jumped-to message
 
 // Where the rendered tail starts. `preferred` is a remembered earlier start;
 // null means "the tail", which is where a chat opens and where it belongs
@@ -3801,6 +3907,15 @@ function chatWindowStart(total, preferred, size = CHAT_WINDOW_SIZE) {
   const base = Math.max(0, Math.floor((Number(total) || 0) - size));
   if (preferred == null) return base;
   return Math.max(0, Math.min(Math.floor(Number(preferred) || 0), base));
+}
+
+// Where the rendered window ends. null follows the newest message.
+function chatWindowEnd(total, preferred) {
+  const n = Math.max(0, Number(total) || 0);
+  if (preferred == null) return n;
+  const p = Math.floor(Number(preferred));
+  if (!Number.isFinite(p)) return n;
+  return Math.max(0, Math.min(p, n));
 }
 
 // One step further up, never below the first message.
@@ -3814,6 +3929,44 @@ function chatWindowReveal(start, index, total, size = CHAT_WINDOW_SIZE) {
   const i = Math.floor(Number(index) || 0);
   if (i >= chatWindowStart(total, start, size) || i < 0) return chatWindowStart(total, start, size);
   return Math.max(0, i - CHAT_WINDOW_LEAD);
+}
+
+// A held reading position. `offset` is where the message sat relative to the
+// top of the scroller, `lastTop` the scrollTop we last wrote (anything else is
+// the reader moving), and `until` the point at which late layout stops being
+// worth correcting.
+function chatAnchorStart(relTop, scrollTop, now, holdMs = CHAT_ANCHOR_HOLD_MS) {
+  return {
+    offset: Number(relTop) || 0,
+    lastTop: Number(scrollTop) || 0,
+    stable: 0,
+    until: (Number(now) || 0) + (Number(holdMs) || 0),
+  };
+}
+
+// One frame of correction. A picture above the reader finishing its load moves
+// the held message down; that is the delta this returns as a scrollTop write.
+// A scroll we did not write is the reader moving, so the offset is relearned
+// instead of fought. Returns { anchor, scrollTop, done, moved }.
+function chatAnchorFrame(anchor, relTop, scrollTop, now) {
+  const lock = { ...anchor };
+  const top = Number(scrollTop) || 0;
+  const rel = Number(relTop) || 0;
+  const moved = Math.abs(top - lock.lastTop) > CHAT_ANCHOR_SLOP;
+  let write = top;
+  if (moved) {
+    lock.offset = rel;
+    lock.stable = 0;
+  } else {
+    const delta = Math.round(rel - lock.offset);
+    if (delta) { write = top + delta; lock.stable = 0; } else { lock.stable = (lock.stable || 0) + 1; }
+  }
+  lock.lastTop = write;
+  // `stable` is how calm the last frames were — the caller polls instead of
+  // animating once it is calm — but the watch itself lasts the whole hold: a
+  // picture can finish loading seconds after the page above it was mounted.
+  const done = (Number(now) || 0) > lock.until;
+  return { anchor: lock, scrollTop: write, done, moved };
 }
 /* WINDOW-END */
 
@@ -5040,6 +5193,8 @@ Object.assign(window, {
   avatarCropZoom, avatarCropClamp, avatarCropCentered, AVATAR_CROP_MIN_ZOOM, AVATAR_CROP_MAX_ZOOM,
   fieldGenFields, fieldGenSpec, fieldGenIsImprove, fieldGenContext, fieldGenPrompt, fieldGenClean, fieldGenApply,
   CHAT_WINDOW_SIZE, CHAT_WINDOW_STEP, CHAT_WINDOW_LEAD, chatWindowStart, chatWindowGrow, chatWindowReveal,
+  CHAT_WINDOW_TAIL, chatWindowEnd, CHAT_ANCHOR_HOLD_MS, CHAT_ANCHOR_STABLE_FRAMES,
+  chatAnchorStart, chatAnchorFrame, imageIntrinsicSize,
   assistFeedbackAdd, assistFeedbackBlock, AUDIT_FIELDS, auditCardPrompt, normalizeAuditFindings,
   auditDriftPrompt, normalizeDriftFindings, DISTILL_FIELDS, distillChatPrompt, normalizeDistilledFields,
   FRAGMENT_TONES, fragmentToneHint, fragmentPrompt, fragmentSplice,

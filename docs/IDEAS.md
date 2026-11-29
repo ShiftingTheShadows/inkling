@@ -11,6 +11,10 @@ Effort tags: **S** ≈ under an hour, **M** ≈ an afternoon, **L** ≈ a day or
 > F36, F37, F38, F39, F40, F41, F42, F43 and F44 are implemented, and the follow-up batch G
 > below is implemented in full (G1–G19) — see
 > [plans/2026-11-17-data-safety-three.md](superpowers/plans/2026-11-17-data-safety-three.md).
+> G11 was re-verified afterwards against a history that is not uniform-height (images, long
+> paragraphs, code blocks, system notes) and now reserves attached-image size, corrects late
+> image loads and jumps in one step; the gaps that remain are listed at the end of the priority
+> section.
 > D29's three product decisions were answered before it was built; the chosen paths are
 > recorded in its entry, so they are not open questions.
 
@@ -384,21 +388,41 @@ user had typed.
   old text and dropped the offer. *(M)*
 - **G11 — done.** **Windowed transcript.** A chat now mounts the **tail** of its history
   instead of all of it: 80 messages at rest, with a 60-message page mounted every time the
-  reader reaches the top of what is mounted. The window is a count, not a measured height, so
-  there is no estimate to be wrong about: the slice is one `filtered.slice()`, and whatever is
-  prepended lands above the viewport and is paid for exactly, by adding the height delta to
-  `scrollTop` in a layout effect — the paragraph you were reading keeps its place on screen
-  (verified: 80 → 140 mounted, `scrollHeight` 16,582 → 29,016, `scrollTop` 300 → 12,634, and
-  the top message's rect unchanged). Typing into the composer with 1000 messages mounted measured
-  3.63 ms per update against 5.82 ms before the window, and opening a 1000-message chat painted
-  its first message in 249 ms. Search still renders every **match** (`filtered` is the match
-  list, so the whole result set is mounted, highlight and next/previous intact), and every path
-  that jumps to a message — the palette, search's next/prev, chapters, the scene map — now goes
-  through `revealMsg`, which grows the window until the target exists and then scrolls it into
-  view, so a jump can still land on the first message of a 1000-message chat. The arithmetic
-  lives in `/* WINDOW-* */` (`chatWindowStart`, `chatWindowGrow`, `chatWindowReveal`, 40
-  assertions in `test/transcript-window.test.js`); switching characters resets the window to the
-  tail. *(L)*
+  reader reaches the top of what is mounted, and a `winTo` bound beside it so a jump into the
+  middle does not drag the tail along (`null` means “follow the newest message”). The window is
+  a count, not a measured height, so there is no estimate to be wrong about: the slice is one
+  `filtered.slice()`, and whatever is prepended lands above the viewport and is paid for
+  exactly, by adding the height delta to `scrollTop` in a layout effect.
+  Because a real history is not a column of equal paragraphs — pictures, long paragraphs, code
+  blocks, system notes — the reading position is held explicitly instead of being left to the
+  browser's `overflow-anchor`: `chatAnchorStart` records the first message in view and its
+  offset from the top of the viewport, `chatAnchorFrame` re-applies that offset every frame
+  while the reader is calm, and `chatAnchorNow` re-applies it immediately from a capture-phase
+  `load` listener when a picture that was above them finishes loading, so the correction lands
+  before the frame paints. A 3 s hold after each prepend also covers the browser catching up.
+  A picture in an attached image cell reserves its intrinsic box before it loads
+  (`imageIntrinsicSize` reads the PNG/GIF/WebP/JPEG header out of the data URL, cached by byte
+  size, and the `<img>` carries `width`/`height`), so the common case never moves at all; a
+  remote markdown image can only be sized once it arrives, which is what the hold and the load
+  correction are for. Verified in the preview against a seeded 420-message chat with an image
+  every eleventh message and deliberately slow images: six page-ups from the tail to `x0` each
+  kept the held message's rect unchanged (drift 0) — including a prepend that pulled in a 200 px
+  image above the reader — and layout-shift entries stayed ≤0.0002 once the app's own anchoring
+  was forced on with `overflow-anchor: none`. Search still renders every **match** (`filtered` is
+  the match list, so the whole result set is mounted, highlight and next/previous intact), and
+  every path that jumps to a message — the palette, search's next/prev, chapters, the scene map,
+  `revealMsg` — mounts the destination window (`idx − CHAT_WINDOW_LEAD` … `idx + CHAT_WINDOW_TAIL`)
+  in one step, waits for that render and then scrolls, instead of growing toward the target and
+  scrolling twice, so a jump to the first message of a 1000-message chat leaves the window
+  neither short nor over-grown. Messages shorter than 80% of the viewport are centred, taller
+  ones sit 12% below the top, and `revealMsg` indexes `messages` rather than the filtered match
+  list so closing search leaves a sane window. The arithmetic lives in `/* WINDOW-* */` and
+  `/* IMG-SIZE-* */`; `test/transcript-window.test.js` is 102 assertions, including a mixed-height
+  paging simulation (400 messages of five different heights, five prepends down to index 20 with
+  drift 0, then a late 200 px image absorbed), the anchor hold, and the header parsers. Typing
+  into the composer with 1000 messages mounted measured 3.63 ms per update against 5.82 ms
+  before the window, and opening a 1000-message chat painted its first message in 249 ms.
+  Switching characters resets the window to the tail. *(L)*
 - **G12 — done.** **Shortcut sheet and action palette.** `?` (outside a text field) opens a
   sheet of every binding, grouped by where it applies: ANYWHERE (palette, this sheet, settings,
   new character, sync, Esc), IN A CHAT (search, assist toggle, accept, send, newline), IN THE
@@ -517,3 +541,17 @@ user had typed.
 
 Everything marked done above is shipped. **Nothing on this list is open** — G1–G19 are all
 implemented; the next ideas to arrive start a new section.
+
+Known gaps in the shipped work, recorded here so they are not re-derived:
+
+- **G11, remote images.** An image attached to a message is measured from its data URL and
+  reserves its box before loading, so it never moves the transcript. A remote markdown image
+  (`![](https://…)`) has no size until it downloads, so it is covered only by the 3 s anchor hold
+  and the capture-phase `load` correction; a remote image that arrives after the hold ends while
+  the reader sits still can still shift the view once. The real fix is to store the intrinsic
+  size when the image is inserted.
+- **G11, touch.** Paging was verified with wheel/trackpad scrolling in the desktop preview. An
+  actual touch device — momentum fling, overscroll, the on-screen keyboard — is unverified.
+- **AI paths.** Every AI surface was exercised against a mocked provider. A real provider
+  key and model (live streaming, extended thinking, web search, provider-reported usage) is
+  unverified in this environment and should be checked by hand with a key.

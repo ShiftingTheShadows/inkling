@@ -14,7 +14,8 @@ const { AppCtx, S, genId, estimateTokens, contextTokensFromMessages, modelContex
   summaryFold, summaryUndo, summaryUndoCount,
   addFact, updateFact, deleteFact,
   assistStyleFor, assistPrefsPatch,
-  CHAT_WINDOW_SIZE, chatWindowStart, chatWindowGrow, chatWindowReveal } = window;
+  CHAT_WINDOW_SIZE, CHAT_WINDOW_TAIL, chatWindowStart, chatWindowEnd, chatWindowGrow,
+  chatAnchorStart, chatAnchorFrame, imageIntrinsicSize } = window;
 const { CharAvatar, Textbox } = window;
 
 // G18: a suggestion rendered as an edit — additions in green, removals in red,
@@ -110,7 +111,10 @@ function Message({ msg, char, settings, isStreaming, isLatest, grouped, onDelete
   const imgEls = Array.isArray(msg.content)
     ? msg.content.filter(c => c.type === 'image' && c.source).map((ib, i) => {
         const src = `data:${ib.source.media_type};base64,${ib.source.data}`;
-        return <img key={i} className="msg-image" src={src} alt="Attached" onClick={() => window.__hmmLightbox?.(src)} style={{ cursor: 'zoom-in' }} />;
+        // G11: the header carries the real size, so the box exists before the
+        // decode lands and a page of pictures adds no height after the fact.
+        const size = imageIntrinsicSize(src);
+        return <img key={i} className="msg-image" src={src} alt="Attached" width={size ? size.w : undefined} height={size ? size.h : undefined} onClick={() => window.__hmmLightbox?.(src)} style={{ cursor: 'zoom-in' }} />;
       })
     : [];
 
@@ -740,9 +744,19 @@ function ChatView() {
   // `activePersona` above already resolves to this chat's persona.
 
   const msgsEndRef = useRef(null);
-  // G11: which slice of the transcript is mounted. `null` follows the tail.
+  // G11: which slice of the transcript is mounted. `null` means the tail.
   const [winFrom, setWinFrom] = useState(null);
-  const winAnchor = useRef(null);
+  const [winTo, setWinTo] = useState(null);
+  // The message the reader is on, held while late layout settles above it.
+  const anchorLock = useRef(null);
+  const anchorRaf = useRef(0);
+  const anchorPoll = useRef(0);
+  const idleTimer = useRef(0);
+  const selfScroll = useRef(-1);
+  const growPending = useRef(false);
+  const growAnchor = useRef(null);
+  const revealBusy = useRef(0);
+  const winState = useRef({ from: 0, end: 0 });
   const inputRef = useRef(null);
   const fileRef = useRef(null);
   const cameraRef = useRef(null);
@@ -797,7 +811,8 @@ function ChatView() {
     setShowSearch(false);
     setSearchQ('');
     setWinFrom(null);
-    winAnchor.current = null;
+    setWinTo(null);
+    stopAnchorHold();
     setShowVarPanel(false);
     setAssistReview(null);
     setAssistLive(null);
@@ -824,12 +839,22 @@ function ChatView() {
     lastAutoHeight.current = ta.style.height;
   }, [inputVal]);
 
-  // Auto-scroll
+  // A new message means the tail is wanted again: a window opened by a jump
+  // collapses back to the newest message before the follow-scroll below runs.
   useEffect(() => {
-    if (settings.autoScroll && msgsEndRef.current) {
-      msgsEndRef.current.scrollTop = msgsEndRef.current.scrollHeight;
+    if (winTo != null) setWinTo(null);
+  }, [messages]);
+
+  // Auto-scroll. Skipped while a jump's window is open: the newest message is
+  // not mounted then, so scrolling to the bottom of the list would land on the
+  // wrong message. The reset above reopens the tail on the next render.
+  useEffect(() => {
+    if (winTo == null && settings.autoScroll && msgsEndRef.current) {
+      const el = msgsEndRef.current;
+      selfScroll.current = el.scrollHeight;
+      el.scrollTop = el.scrollHeight;
     }
-  }, [messages, streamingId]);
+  }, [messages, streamingId, winTo]);
 
   // G16: which chapter is on screen. Read from the divider elements so a
   // message added above, a resize or a filtered search all stay honest.
@@ -851,6 +876,16 @@ function ChatView() {
     read();
     return () => { el.removeEventListener('scroll', onScroll); if (raf) cancelAnimationFrame(raf); };
   }, [messages.length, searchQ]);
+
+  // G11: a picture finishing above the held message corrects in the load event,
+  // before the browser paints the new height.
+  useEffect(() => {
+    const el = msgsEndRef.current;
+    if (!el) return undefined;
+    const onLoad = () => { if (anchorLock.current) anchorNow(); };
+    el.addEventListener('load', onLoad, true);
+    return () => el.removeEventListener('load', onLoad, true);
+  }, []);
 
   // Ctrl+F search shortcut
   useEffect(() => {
@@ -1420,48 +1455,166 @@ function ChatView() {
     ? messages.filter(m => { const t = typeof m.content === 'string' ? m.content : m.content?.find?.(c => c.type === 'text')?.text || ''; return t.toLowerCase().includes(searchQ.toLowerCase()); })
     : messages;
 
-  // G11: only the tail of a long transcript is mounted. Search shows every hit
-  // (the list is short by construction); a jump to an old message grows the
-  // window until the target exists, then scrolls it into view.
+  // G11: only a window of the transcript is mounted. Search shows every hit
+  // (that list is short by construction); a jump to an old message mounts the
+  // window around it, then scrolls it into view.
   const winStart = searchQ ? 0 : chatWindowStart(filtered.length, winFrom);
-  const shown = winStart > 0 ? filtered.slice(winStart) : filtered;
-  // G11: reaching the top of the mounted window mounts the page above it. What
-  // gets prepended is paid for with scrollTop, so the reading position holds.
-  const onTranscriptScroll = e => {
-    if (searchQ || winStart === 0 || winAnchor.current) return;
-    const el = e.currentTarget;
-    if (el.scrollTop > 240) return;
-    winAnchor.current = { height: el.scrollHeight, top: el.scrollTop };
-    setWinFrom(chatWindowGrow(winStart));
-  };
-  useLayoutEffect(() => {
-    const a = winAnchor.current;
+  const winEnd = searchQ ? filtered.length : chatWindowEnd(filtered.length, winTo);
+  const shown = filtered.slice(winStart, winEnd);
+  // Readable from timers and listeners, so a jump can wait for the window it
+  // asked for instead of scrolling a message from the render before it.
+  winState.current = { from: winStart, end: winEnd };
+
+  // G11: the message the reader is on, held at the same on-screen spot while
+  // anything above it (a prepended page, a picture finishing its load, a jump
+  // landing) changes the height of the list. Late layout is corrected for a few
+  // seconds by writing scrollTop; a scroll we did not write is the reader
+  // moving, so the offset is relearned instead of fought.
+  function stopAnchorHold() {
+    anchorLock.current = null;
+    if (anchorRaf.current) cancelAnimationFrame(anchorRaf.current);
+    if (anchorPoll.current) clearTimeout(anchorPoll.current);
+    anchorRaf.current = 0;
+    anchorPoll.current = 0;
+  }
+
+  // Correct once. Called from the animation/poll loop and from a picture's load
+  // event, which fires before the browser paints — so the page above a held
+  // message can finish loading without the reader ever seeing it move.
+  function anchorNow() {
+    const lock = anchorLock.current;
     const el = msgsEndRef.current;
-    if (!a || !el) return;
-    const grew = el.scrollHeight - a.height;
-    if (grew > 0) el.scrollTop = a.top + grew;
-    winAnchor.current = null;
-  }, [winStart]);
+    if (!lock || !el || !lock.el || !lock.el.isConnected) { anchorLock.current = null; return null; }
+    const rel = lock.el.getBoundingClientRect().top - el.getBoundingClientRect().top;
+    const res = chatAnchorFrame(lock, rel, el.scrollTop, performance.now());
+    anchorLock.current = { ...res.anchor, el: lock.el };
+    if (Math.abs(res.scrollTop - el.scrollTop) >= 1) {
+      selfScroll.current = res.scrollTop;
+      el.scrollTop = res.scrollTop;
+    }
+    if (res.done) anchorLock.current = null;
+    return res;
+  }
+
+  function anchorFrame() {
+    anchorRaf.current = 0;
+    anchorPoll.current = 0;
+    const res = anchorNow();
+    if (!res || res.done) return;
+    // Animate while the position is moving; once it is calm, keep watching at a
+    // cheaper rate for the rest of the hold so a slow picture still cannot move
+    // the text the reader is on.
+    if (res.anchor.stable >= CHAT_ANCHOR_STABLE_FRAMES) anchorPoll.current = setTimeout(anchorFrame, 90);
+    else anchorRaf.current = requestAnimationFrame(anchorFrame);
+  }
+
+  // Hold `node` where it is now (or at `offset` px below the scroller's top).
+  function holdAnchor(node, holdMs = 3000, offset = null) {
+    const el = msgsEndRef.current;
+    if (!el || !node || !node.isConnected) return;
+    const rel = node.getBoundingClientRect().top - el.getBoundingClientRect().top;
+    stopAnchorHold();
+    anchorLock.current = { ...chatAnchorStart(offset == null ? rel : offset, el.scrollTop, performance.now(), holdMs), el: node };
+    anchorRaf.current = requestAnimationFrame(anchorFrame);
+  }
+
+  const topVisibleMsg = el => {
+    if (!el) return null;
+    const top = el.getBoundingClientRect().top + 1;
+    for (const m of el.querySelectorAll('.msg')) if (m.getBoundingClientRect().bottom > top) return m;
+    return null;
+  };
+
+  // G11: reaching either edge of the mounted window mounts the page beyond it.
+  // Upward growth is paid for with the held position; downward growth appends
+  // below the viewport, which costs nothing to read.
+  const onTranscriptScroll = e => {
+    const el = e.currentTarget;
+    if (searchQ) return;
+    if (Math.abs(el.scrollTop - selfScroll.current) > 2) {
+      // The reader moved: the position they chose is the one to hold. Relearn it
+      // once they stop, so a picture that loads afterwards still cannot shift it.
+      stopAnchorHold();
+      if (idleTimer.current) clearTimeout(idleTimer.current);
+      idleTimer.current = setTimeout(() => {
+        idleTimer.current = 0;
+        if (msgsEndRef.current) holdAnchor(topVisibleMsg(msgsEndRef.current), 2500);
+      }, 220);
+      if (el.scrollTop < 240 && winStart > 0 && !growPending.current && performance.now() > revealBusy.current) {
+        const node = topVisibleMsg(el);
+        growPending.current = true;
+        growAnchor.current = {
+          node,
+          offset: node ? node.getBoundingClientRect().top - el.getBoundingClientRect().top : 0,
+          height: el.scrollHeight,
+          top: el.scrollTop,
+        };
+        setWinFrom(chatWindowGrow(winStart));
+      }
+      if (winTo != null && winEnd < filtered.length && performance.now() > revealBusy.current && el.scrollTop > el.scrollHeight - el.clientHeight - 240) {
+        setWinTo(Math.min(filtered.length, winEnd + CHAT_WINDOW_STEP));
+      }
+    }
+  };
+
+  useLayoutEffect(() => {
+    const pending = growAnchor.current;
+    const grew = growPending.current;
+    growAnchor.current = null;
+    growPending.current = false;
+    const el = msgsEndRef.current;
+    if (!grew || !el) return;
+    if (pending && pending.node && pending.node.isConnected) { holdAnchor(pending.node, 3200, pending.offset); return; }
+    // No message to hold (an empty window): fall back to the height that was
+    // added above the viewport.
+    if (pending && el.scrollHeight > pending.height) {
+      selfScroll.current = pending.top + (el.scrollHeight - pending.height);
+      el.scrollTop = selfScroll.current;
+    }
+  }, [winStart, winEnd]);
+
   const revealMsg = id => {
-    const total = filtered.length;
-    let from = winStart;
-    let tries = 12;
+    // Index against the whole chat, not the search hits: the window we leave
+    // behind is what the reader sees after closing the search bar.
+    const total = messages.length;
+    const idx = messages.findIndex(m => m.id === id);
+    if (idx < 0) return;
+    // Mount the window around the destination in one step — a page of room
+    // above it and a page below — so a jump forward from an old message does
+    // not leave everything between the two mounted, and a jump backward does
+    // not mount the whole tail. Then scroll the target itself into view.
+    const start = Math.max(0, idx - CHAT_WINDOW_LEAD);
+    const end = Math.min(total, idx + CHAT_WINDOW_TAIL);
+    stopAnchorHold();
+    setWinFrom(start);
+    setWinTo(end);
+    revealBusy.current = performance.now() + 400;
+    let tries = 14;
     const attempt = () => {
       const el = document.querySelector(`[data-msg-id="${id}"]`);
-      if (el) {
-        el.scrollIntoView({ block: 'center', behavior: 'smooth' });
+      const ready = winState.current.from === start && winState.current.end === end;
+      if (ready && el) {
+        // Center a message that fits the viewport, but put a tall one's opening
+        // line near the top instead of centring it out of view.
+        const box = msgsEndRef.current;
+        if (box) {
+          const r = el.getBoundingClientRect();
+          const cr = box.getBoundingClientRect();
+          const line = r.height > cr.height * 0.8 ? Math.round(cr.height * 0.12) : Math.round((cr.height - r.height) / 2);
+          const next = Math.max(0, box.scrollTop + (r.top - cr.top) - line);
+          selfScroll.current = next;
+          box.scrollTop = next;
+        } else {
+          el.scrollIntoView({ block: 'center', behavior: 'auto' });
+        }
+        holdAnchor(el, 2500);
         el.style.outline = '2px solid var(--accent)';
         setTimeout(() => { el.style.outline = ''; }, 1500);
         return;
       }
-      const idx = filtered.findIndex(m => m.id === id);
-      if (idx < 0 || tries <= 0) return;
+      if (tries <= 0) return;
       tries -= 1;
-      const next = Math.max(0, Math.min(from, chatWindowReveal(from, idx, total)));
-      from = next === from ? chatWindowGrow(from) : next;
-      winAnchor.current = null;
-      setWinFrom(from);
-      setTimeout(attempt, 60);
+      setTimeout(attempt, 50);
     };
     attempt();
   };
