@@ -9,6 +9,7 @@ const { AppCtx, S, genId, estimateTokens, contextTokensFromMessages, modelContex
   nextGroupSpeaker, parseDirectorChoice, normalizeGroupReplies, formatTime, renderMarkdown, renderChatMarkdown, charBg, charFg, callAI, buildSystemPrompt, summarizeMessages, compressImage, downloadCharJson, downloadCharPng, avatarPx, providerProfile, shouldAutoSummarize, utilitySettings, chatToMarkdown, chatToJson, chatToHtml,
   sceneBeats, distillChatPrompt, normalizeDistilledFields, auditDriftPrompt, normalizeDriftFindings,
   fragmentPrompt, fragmentSplice, fragmentToneHint, classifyAIError, assistFailure, assistRetryRequest,
+  msgVaryActions, msgVaryAction, msgVaryPrompt, msgVaryBranch,
   buildChapters, storySoFarPrompt, normalizeStoryRecap,
   summaryFold, summaryUndo, summaryUndoCount,
   addFact, updateFact, deleteFact } = window;
@@ -88,13 +89,15 @@ function SearchSources({ search, streaming }) {
   );
 }
 
-function Message({ msg, char, settings, isStreaming, isLatest, grouped, onDelete, onCopy, onRegen, onRegenGuided, onEdit, onInPlace, onBranch, onPin, onChoice, onResizeTextbox, onFix, onAssist, onUndoSummary, present }) {
+function Message({ msg, char, settings, isStreaming, isLatest, grouped, onDelete, onCopy, onRegen, onRegenGuided, onEdit, onInPlace, onBranch, onPin, onChoice, onResizeTextbox, onFix, onAssist, onVary, onUndoSummary, present }) {
   const isUser = msg.role === 'user';
   const isNarrator = msg.narrator;
   const author = isNarrator ? 'NARRATOR' : (isUser ? (settings?.activePersona?.name || 'You') : char.name);
   const [editing, setEditing] = useState(false);
   const [editVal, setEditVal] = useState('');
   const [copied, setCopied] = useState(false);
+  // G5: one tap on the newest reply offers the ways to retell it.
+  const [varyOpen, setVaryOpen] = useState(false);
   const editRef = useRef(null);
 
   let textContent = '';
@@ -283,6 +286,27 @@ function Message({ msg, char, settings, isStreaming, isLatest, grouped, onDelete
             </div>
           )}
           <div className="msg-actions">
+            {/* G5: the newest reply can be retold as another branch. */}
+            {!isUser && isLatest && onVary && !msg.isSummary && !msg.error && (
+              <span className="msg-vary">
+                {varyOpen && <span className="msg-vary-backdrop" onClick={() => setVaryOpen(false)} />}
+                <button className={`msg-action-btn${varyOpen ? ' active' : ''}`} onClick={() => setVaryOpen(v => !v)} title="Vary this reply — keep the original as another branch">
+                  <svg width="11" height="11" viewBox="0 0 24 24" fill="none"><path d="M3 6H6.5C8.4 6 9.2 6.7 10.4 8.4L13.6 13.6C14.8 15.3 15.6 16 17.5 16H21" stroke="currentColor" strokeWidth="2" strokeLinecap="round"/><path d="M18 13L21 16L18 19" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"/><path d="M3 16H6.5C8.4 16 9.2 15.3 10.4 13.6" stroke="currentColor" strokeWidth="2" strokeLinecap="round"/><path d="M18 3L21 6L18 9" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"/><path d="M13.6 8.4C14.8 6.7 15.6 6 17.5 6H21" stroke="currentColor" strokeWidth="2" strokeLinecap="round"/></svg>
+                </button>
+                {varyOpen && (
+                  <div className="msg-vary-menu" role="menu" onClick={e => e.stopPropagation()}>
+                    <div className="msg-vary-head">VARY THIS REPLY</div>
+                    {msgVaryActions().map(a => (
+                      <button key={a.id} type="button" role="menuitem" className="msg-vary-item"
+                        onClick={() => { setVaryOpen(false); onVary(msg.id, a.id); }}>
+                        <span className="msg-vary-label">{a.label}</span>
+                        <span className="msg-vary-hint">{a.hint}</span>
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </span>
+            )}
             {/* G19: any message in the transcript can be the assist's source. */}
             {!msg.isSummary && <button className="msg-action-btn" onClick={() => onAssist?.(msg.id)} title="Assist this message — rewrite it as a diff">
               <svg width="11" height="11" viewBox="0 0 24 24" fill="none"><path d="M12 3L13.4 8.6L19 10L13.4 11.4L12 17L10.6 11.4L5 10L10.6 8.6L12 3Z" stroke="currentColor" strokeWidth="1.7" strokeLinejoin="round"/><path d="M18.5 15.5L19.2 18.3L22 19L19.2 19.7L18.5 22.5L17.8 19.7L15 19L17.8 18.3L18.5 15.5Z" fill="currentColor"/></svg>
@@ -1591,12 +1615,34 @@ const LENGTH_HINTS = {
 
   const retryAssistFailure = () => {
     const next = assistRetryRequest(assistError);
-    if (next) assist(next.mode, next.opts);
+    if (!next) return;
+    // G5: a variation replays through its own path — the assist modes do not
+    // know about it and would send the message text as a draft instead.
+    if (next.mode === 'vary') varyMessage(next.opts.msgId, next.opts.actionId, next.opts);
+    else assist(next.mode, next.opts);
   };
 
   const acceptAssist = () => {
     if (!assistReview) return;
     const v = assistReviewText(assistReview);
+    // G5: a variation is kept beside the reply it came from, not spliced over
+    // it — the original stays one swipe away in the branch arrows.
+    if (assistReview.branch) {
+      const id = assistReview.target?.msgId;
+      const label = msgVaryAction(assistReview.action)?.label || 'VARIATION';
+      const before = messages.find(m => m.id === id);
+      setAssistReview(null);
+      setAssistOpen(false);
+      if (!id) return;
+      const count = msgVaryBranch(before, v)?.branches?.length || 1;
+      setMessages(prev => {
+        const f = prev.map(m => (m.id === id ? msgVaryBranch(m, v) : m));
+        saveAndSync(f);
+        return f;
+      });
+      ctx.addToast(`${label} added — ${count} variations, use ‹ › to compare`, 'success');
+      return;
+    }
     // G2: a fragment rewrite goes back over the span it was generated for, so
     // the rest of the draft and the text around it are untouched.
     const out = assistTargetSplice(assistReview.target, v);
@@ -1624,6 +1670,10 @@ const LENGTH_HINTS = {
 
   const retryAssist = () => {
     if (!assistReview || aiAssisting || generating) return;
+    if (assistReview.mode === 'vary') {
+      varyMessage(assistReview.target?.msgId, assistReview.action, { retry: true });
+      return;
+    }
     assist(assistReview.mode, { direction: assistReview.direction, length: assistReview.length, tone: assistReview.tone, target: assistReview.target, retry: true });
   };
 
@@ -1686,6 +1736,59 @@ const LENGTH_HINTS = {
     setAssistOpen(true);
     setSelBar(null);
     window.getSelection()?.removeAllRanges?.();
+  };
+
+  // G5: retell the newest reply — same scene, different telling — and offer it
+  // as a branch. Nothing here writes into the transcript until Accept.
+  const varyMessage = async (msgId, actionId, opts = {}) => {
+    if (aiAssisting || generating) return;
+    const msg = messages.find(m => m.id === msgId);
+    const action = msgVaryAction(actionId);
+    if (!msg || !action) return;
+    const text = textOf(msg).trim();
+    if (!text) { ctx.addToast('That message has no text to vary', 'warning'); return; }
+    const idx = messages.findIndex(m => m.id === msgId);
+    const author = msg.role === 'user' ? (activePersona?.name || 'You') : (msg.narrator ? 'Narrator' : char.name);
+    const context = messages.slice(Math.max(0, idx - 4), idx)
+      .map(m => `${m.role === 'user' ? (activePersona?.name || 'You') : char.name}: ${textOf(m)}`)
+      .join('\n');
+    const prompt = msgVaryPrompt(actionId, { text, speaker: author, persona: activePersona?.name || '', context });
+    if (!prompt) return;
+    const ctl = new AbortController();
+    assistAbort.current = ctl;
+    setAssistOpen(true);
+    setMsgTarget(null);
+    setAssistError(null);
+    assistBase.current = text;
+    setAssistLive({ text: '', base: text });
+    setAiAssisting('vary');
+    try {
+      const result = await callAI(
+        [{ role: 'user', content: prompt.user }],
+        { name: 'Assistant', description: '', personality: '', scenario: '', firstMessage: '', exampleDialogues: '', systemPrompt: '' },
+        utilitySettings({ ...settings, temperature: 0.9 }), onAssistChunk,
+        { system: prompt.system, signal: ctl.signal, throwOnError: true });
+      const clean = assistCleanText(result);
+      if (clean) setAssistReview(prev => assistReviewNext(prev, {
+        mode: 'vary', original: text, text: clean, retry: !!opts.retry,
+        action: actionId, branch: true,
+        target: { kind: 'message', msgId, author, base: text },
+      }));
+      if (ctl.signal.aborted) ctx.addToast(clean ? 'Stopped — kept what had arrived' : 'Variation stopped', 'info');
+    } catch (e) {
+      if (e.name === 'AbortError') ctx.addToast('Variation stopped', 'info');
+      else {
+        const failure = assistFailure(e, { mode: 'vary', opts: { msgId, actionId } });
+        setAssistError(failure);
+        ctx.addToast(`${action.label} failed — ${failure.message}`, 'error');
+      }
+    } finally {
+      setAiAssisting(null);
+      setAssistLive(null);
+      assistPending.current = null;
+      assistAbort.current = null;
+      if (assistRaf.current) { cancelAnimationFrame(assistRaf.current); assistRaf.current = 0; }
+    }
   };
 
   const runDistill = async () => {
@@ -1981,6 +2084,7 @@ const LENGTH_HINTS = {
               onResizeTextbox={resizeTextbox}
               onFix={() => ctx.openModal('settings')}
               onAssist={pickMessageTarget}
+              onVary={varyMessage}
               onUndoSummary={undoSummary}
               present={present}
             />}
@@ -2051,7 +2155,9 @@ const LENGTH_HINTS = {
                 <div className="assist-review">
                   <div className="assist-review-head">
                     <span className="assist-review-label">
-                      ✦ {assistReview.mode === 'write' ? 'WRITE FOR ME'
+                      ✦ {assistReview.mode === 'vary'
+                        ? `${msgVaryAction(assistReview.action)?.label || 'VARIATION'} · VARIATION`
+                        : assistReview.mode === 'write' ? 'WRITE FOR ME'
                         : assistReview.mode === 'enhance'
                           ? (assistReview.target
                             ? (assistReview.scope?.scoped ? 'REWRITTEN PASSAGE' : 'REWRITTEN MESSAGE')
@@ -2072,7 +2178,8 @@ const LENGTH_HINTS = {
                   />
                   <div className="assist-review-actions">
                     <button className="btn-primary btn-sm" onClick={acceptAssist}>
-                      {assistReview.target ? (assistReview.scope?.scoped ? 'REPLACE IN MESSAGE · CTRL+↵' : 'UPDATE MESSAGE · CTRL+↵')
+                      {assistReview.branch ? 'ADD VARIATION · CTRL+↵'
+                        : assistReview.target ? (assistReview.scope?.scoped ? 'REPLACE IN MESSAGE · CTRL+↵' : 'UPDATE MESSAGE · CTRL+↵')
                         : assistReview.scope?.scoped ? 'REPLACE FRAGMENT · CTRL+↵' : 'ACCEPT · CTRL+↵'}
                     </button>
                     <button className="btn-secondary btn-sm" onClick={retryAssist} disabled={!!aiAssisting || generating}>

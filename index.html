@@ -903,6 +903,31 @@ body.reduce-motion .tbx-next { animation: none; }
 .msg-action-btn { width: 24px; height: 22px; display: flex; align-items: center; justify-content: center; background: var(--surface2); border: 1px solid var(--border2); color: var(--text3); font-size: 10px; transition: all 0.08s; cursor: pointer; font-family: var(--font); }
 .msg-action-btn:hover { color: var(--accent); border-color: var(--accent3); background: var(--surface3); }
 .msg-action-btn.danger:hover { color: var(--danger); border-color: var(--danger); }
+/* G5: the variation menu hangs off the reply's own action row. The backdrop is
+   fixed so the menu is not clipped by the transcript's scroll container. */
+.msg-vary { position: relative; display: inline-flex; }
+.msg-vary-backdrop { position: fixed; inset: 0; z-index: 190; }
+.msg-vary-menu {
+  position: absolute; bottom: calc(100% + 6px); right: 0; z-index: 200; width: 214px;
+  display: flex; flex-direction: column; padding: 4px; gap: 1px;
+  background: var(--surface); border: 1px solid var(--border2); box-shadow: 0 12px 32px rgba(0,0,0,0.4);
+}
+.msg-vary-head {
+  padding: 6px 8px 4px; font-size: 9px; letter-spacing: 0.12em; color: var(--text3);
+  border-bottom: 1px solid var(--border); margin-bottom: 2px;
+}
+.msg-vary-item {
+  display: flex; flex-direction: column; gap: 1px; padding: 6px 8px; text-align: left;
+  background: none; border: 0; color: var(--text2); font-family: var(--font); cursor: pointer;
+}
+.msg-vary-item:hover, .msg-vary-item:focus-visible { background: var(--surface2); color: var(--text); outline: none; }
+.msg-vary-label { font-size: 10px; letter-spacing: 0.08em; color: inherit; }
+.msg-vary-hint { font-size: 10.5px; color: var(--text3); }
+.msg-vary-item:hover .msg-vary-label { color: var(--accent); }
+body.ui-modern .msg-vary-menu { border-radius: 12px; border-color: var(--ui-line); padding: 6px; box-shadow: var(--ui-lift); }
+body.ui-modern .msg-vary-head { border-bottom-color: var(--ui-line); padding: 6px 9px 5px; }
+body.ui-modern .msg-vary-item { border-radius: 8px; padding: 7px 9px; }
+body.ui-modern .msg-vary-item:hover { background: color-mix(in oklab, var(--accent) 10%, var(--surface2)); }
 .branch-nav { display: flex; align-items: center; gap: 4px; }
 .branch-btn { width: 20px; height: 20px; display: flex; align-items: center; justify-content: center; background: var(--surface2); border: 1px solid var(--border2); color: var(--text3); font-size: 10px; font-family: var(--font); cursor: pointer; }
 .branch-btn:hover:not(:disabled) { color: var(--accent); border-color: var(--accent3); }
@@ -1122,6 +1147,7 @@ body.ui-modern .msg-action-btn { width: 26px; height: 24px; border: none; backgr
   transition: background 0.14s ease, color 0.14s ease; }
 body.ui-modern .msg-action-btn:hover { background: color-mix(in oklab, var(--accent) 14%, transparent); border-color: transparent; }
 body.ui-modern .msg-action-btn.danger:hover { background: color-mix(in oklab, var(--danger) 14%, transparent); }
+body.ui-modern .msg-action-btn.active { background: color-mix(in oklab, var(--accent) 16%, transparent); color: var(--accent); }
 body.ui-modern .msg-image, body.ui-modern .embed-img { border-radius: 12px; }
 body.ui-modern .msg-gutter { padding-top: 4px; }
 body.ui-modern .branch-btn { border-radius: 7px; border: none; background: color-mix(in oklab, var(--surface3) 80%, transparent); }

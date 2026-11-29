@@ -698,6 +698,7 @@ const CHANGELOG = [
     version: '2026-11-29',
     date: 'Nov 29, 2026',
     items: [
+      'New: the newest reply can be retold without losing it. Open the vary menu on a reply for REWRITE, PUNCH UP, SHORTER, LONGER or NARRATE, read the change as a word diff in the assist sidebar, and ADD VARIATION to keep it — the original stays on the swipe arrows, so ‹ 1/2 › takes you back. A variation retells the same beats and dialogue and never invents new events.',
       'Fixed: a failed AI assist no longer pretends to be a suggestion. A refused key, a rate limit, a missing model and an unreachable endpoint each name themselves and say what to do about it, with RETRY for the two kinds that a second attempt can fix — it re-sends the request exactly as it failed — and a shortcut into Settings for a key or model problem. The same honesty now covers the message rewrite, the character assistant, field distillation, the voice check, the story recap, card audits, character generation and the summarizer: an error paragraph can no longer land in a field, a diff or a summary as if the model had written it. An ordinary chat reply still keeps its error bubble.',
       'Fixed: GitHub Gist sync tells you what actually went wrong. A 401 now says the token is invalid, expired or was revoked — including GitHub revoking one by itself when secret scanning finds it in a gist — a 403 separates a missing Gists permission from a rate limit, a 404 points at the gist ID and the account the token belongs to, and a backup that was written but could not be read back is no longer reported as “corrupted”. Files over GitHub\'s 1 MB API window are read through their raw copy, with a real explanation when that fails.',
       'New: your search and image-host API keys now travel with gist and Railway sync. They sit in an AES-GCM envelope keyed by your sync passphrase, so a gist only ever holds ciphertext and GitHub\'s secret scanning has nothing readable to report and revoke. Provider API keys stay behind unless you tick “Also sync provider API keys” in Sync; a device without the passphrase keeps its own keys and the restore says which keys it could not open.',
@@ -3504,7 +3505,7 @@ async function downloadCharPng(char) {
 // draft that must survive, `variants` keeps the last three generations and
 // `index` is the one on screen. `retry` appends to the same review; any other
 // request starts a fresh one for the new options.
-function assistReviewNext(prev, { mode = '', direction = '', length = 'medium', original = '', text = '', retry = false, scope = null, target = null } = {}) {
+function assistReviewNext(prev, { mode = '', direction = '', length = 'medium', original = '', text = '', retry = false, scope = null, target = null, action = '', branch = false } = {}) {
   if (!text || !String(text).trim()) return prev;
   if (retry && prev && prev.mode === mode) {
     const variants = [...prev.variants, text].slice(-3);
@@ -3516,8 +3517,59 @@ function assistReviewNext(prev, { mode = '', direction = '', length = 'medium', 
     mode, direction, length, original, variants: [text], index: 0,
     ...(scope ? { scope } : {}),
     ...(target ? { target } : {}),
+    // G5: a variation is accepted as a new branch, not spliced over the reply.
+    ...(action ? { action } : {}),
+    ...(branch ? { branch: true } : {}),
   };
 }
+
+/* MSG-VARY-START */
+// G5: one tap on the newest reply retells it — same scene, different telling —
+// and the result lands as another branch, so the original stays one swipe away
+// instead of being overwritten the way a plain edit would.
+function msgVaryActions() {
+  return [
+  { id: 'rewrite', label: 'REWRITE', hint: 'Fresh wording, same beats', ask: 'Rewrite it in fresh words.',
+    rule: 'Keep every beat, fact and line of dialogue exactly as it is; change only the phrasing.' },
+  { id: 'punchup', label: 'PUNCH UP', hint: 'Tighter, sharper, same length', ask: 'Punch it up.',
+    rule: 'Cut filler and hedging, sharpen the verbs and images, and keep it about the same length.' },
+  { id: 'shorter', label: 'SHORTER', hint: 'About half the length', ask: 'Condense it.',
+    rule: 'Condense it to roughly half its length, keeping every beat, fact and line of dialogue.' },
+  { id: 'longer', label: 'LONGER', hint: 'More detail, nothing new', ask: 'Expand it.',
+    rule: "Expand it with sensory detail and the speaker's interiority, adding no new events, facts or dialogue." },
+  { id: 'narrate', label: 'NARRATE', hint: 'Retold as third-person narration', ask: 'Narrate it as third-person prose.',
+    rule: 'Retell it as third-person narration in past tense: the same events and outcome, with dialogue woven in as reported speech.' },
+  ];
+}
+
+function msgVaryAction(id) {
+  return msgVaryActions().find(a => a.id === id) || null;
+}
+
+// The prompt is built from the action's own rules so the menu, the preview and
+// the request cannot drift apart. `context` is a transcript excerpt; 
+// `persona` names the player's character when there is one.
+function msgVaryPrompt(id, { text = '', speaker = 'the character', persona = '', context = '' } = {}) {
+  const action = msgVaryAction(id);
+  const body = String(text || '').trim();
+  if (!action || !body) return null;
+  const system = `You are a creative writing assistant editing one message written by ${speaker} in an ongoing roleplay${persona ? ` with ${persona}` : ''}. ${action.rule} Keep ${speaker}'s voice and point of view, and never add events, facts or lines of dialogue that were not already there.\n\nReturn ONLY the new message text — no label, no quotes, no commentary.`;
+  const user = `${context ? `Recent context:\n${context}\n\n` : ''}The message to vary:\n"""\n${body}\n"""\n\n${action.ask}`;
+  return { system, user, action };
+}
+
+// Append a variation as a branch and show it. Identical text is a no-op, so a
+// repeat generation cannot leave two branches that read the same.
+function msgVaryBranch(msg, text) {
+  const body = String(text ?? '').trim();
+  if (!msg || !body) return msg;
+  const branches = Array.isArray(msg.branches) && msg.branches.length ? msg.branches : [msg.content];
+  const at = Math.min(Math.max(Number(msg.currentBranch) || 0, 0), branches.length - 1);
+  if (branches[at] === body) return msg;
+  const next = [...branches, body];
+  return { ...msg, content: body, branches: next, currentBranch: next.length - 1 };
+}
+/* MSG-VARY-END */
 
 function assistReviewText(review) {
   if (!review || !Array.isArray(review.variants) || !review.variants.length) return '';
@@ -4653,6 +4705,7 @@ Object.assign(window, {
   charBg, charFg, buildSystemPrompt, substituteMacros, callAI, avatarPx,
   summarizeMessages, GistSync, RailwaySync, testProvider, providerProfile, generationExtras,
   shouldAutoSummarize, utilitySettings,   assistReviewNext, assistReviewText, assistReviewCycle,
+  msgVaryActions, msgVaryAction, msgVaryPrompt, msgVaryBranch,
   assistScopeFromDraft, assistScopeSplice, assistTonePresets, assistToneHint,
   assistDiff, assistDiffStats, assistCleanText, assistStreamText,
   summaryFold, summaryUndo, summaryUndoable, summaryUndoCount,

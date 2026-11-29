@@ -9,8 +9,7 @@ Effort tags: **S** ≈ under an hour, **M** ≈ an afternoon, **L** ≈ a day or
 > **Status:** D24, D27, A3, F35, D25, A4, A1, A2, A5, A6, A7, B9, B10, B11, B12,
 > A8, B13, B14, B15, B16, B17, B18, C19, C20, C21, C22, C23, D26, D28, D29, D30, E31, E32, E33, E34,
 > F36, F37, F38, F39, F40, F41, F42, F43 and F44 are implemented; batch G below is the
-> follow-up pass, where G1–G4 and G6–G9, G16–G19 are implemented and G5, G7, G8, G10–G15
-> are open — see
+> follow-up pass, where G1–G9 and G16–G19 are implemented and G7, G8, G10–G15 are open — see
 > [plans/2026-11-17-data-safety-three.md](superpowers/plans/2026-11-17-data-safety-three.md).
 > D29's three product decisions were answered before it was built; the chosen paths are
 > recorded in its entry, so they are not open questions.
@@ -299,9 +298,21 @@ user had typed.
   payload never reaches an export or the provider. Helpers are `summaryFold`, `summaryUndo`,
   `summaryUndoable` and `summaryUndoCount` in a marked region of `hmm-utils.jsx`, covered by
   `test/summary-undo.test.js`. *(S)*
-- **G5.** **Per-message assist actions.** Rewrite / punch up / shorten / longer / narrate on
-  the last reply, writing into the existing `branches` array so the original stays one tap
-  away. *(M)*
+- **G5 — done.** **Per-message assist actions.** The newest reply's action row has a vary menu
+  — **REWRITE, PUNCH UP, SHORTER, LONGER, NARRATE** — and each one retells that same reply
+  rather than continuing the scene: every rule keeps the beats, facts and dialogue it already
+  had and forbids new events. The request streams into the assist sidebar as a word diff like
+  any other assist, the panel is labelled with the action (`PUNCH UP · VARIATION`), **ADD
+  VARIATION** writes the accepted text with `msgVaryBranch` as a new entry in the message's
+  existing `branches` and switches to it, and the toast says how many variations there are —
+  so the original is one tap away on the `‹ 1/2 ›` arrows instead of being overwritten by an
+  in-place edit. **TRY AGAIN** stacks another variant in the same review, a rate limit or a
+  dead endpoint reports through the G9 failure panel and **RETRY** replays the same action on
+  the same message, and a failure bubble is never offered for retelling. An identical
+  generation is a no-op, so two branches cannot read the same. Pinned by
+  `test/msg-vary.test.js` — action list, prompts, branch write, review flag and the panel
+  wiring — and verified in the preview with a mocked provider: PUNCH UP on a reply produced
+  `2/2` with the new text, and `‹` went back to the original. *(M)*
 - **G6 — done (with G18).** **Streaming assists with a stop button.** Every composer assist
   now runs through `callAI`'s SSE path into the assist sidebar, so the suggestion is visible
   while it is being written, and **■ STOP** aborts the request and hands the partial text to the
@@ -410,8 +421,7 @@ user had typed.
 Everything marked done above is shipped; this list is only the open items, in the order they
 should be tackled.
 
-1. **G5** — per-message assist actions (M)
-2. **G7** — context inspector (M)
+1. **G7** — context inspector (M)
 3. **G12** — shortcut sheet and action palette (M)
 4. **G8** — per-character assist style (S)
 5. **G13** — settings search (M)
