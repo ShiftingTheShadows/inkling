@@ -1474,6 +1474,8 @@ body.ui-modern .settings-search {
   height: 32px; padding: 0 12px; border-radius: 999px; background: var(--surface2);
   border-color: transparent; font-size: 11.5px; max-width: 210px; width: 210px;
 }
+.settings-search-count { flex-shrink: 0; font-size: 10px; letter-spacing: .06em; color: var(--text3); white-space: nowrap; }
+.settings-search-count:not(:empty) { color: var(--text2); }
 body.ui-modern .settings-search:focus { border-color: color-mix(in oklab, var(--accent) 45%, transparent); box-shadow: var(--ui-ring); }
 /* Settings tabs: one section per page instead of one long scroll. */
 .settings-tabs { display: flex; gap: 4px; padding: 9px 18px; border-bottom: 1px solid var(--border2); overflow-x: auto; flex-shrink: 0; scrollbar-width: none; }

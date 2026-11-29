@@ -9,7 +9,7 @@ Effort tags: **S** ≈ under an hour, **M** ≈ an afternoon, **L** ≈ a day or
 > **Status:** D24, D27, A3, F35, D25, A4, A1, A2, A5, A6, A7, B9, B10, B11, B12,
 > A8, B13, B14, B15, B16, B17, B18, C19, C20, C21, C22, C23, D26, D28, D29, D30, E31, E32, E33, E34,
 > F36, F37, F38, F39, F40, F41, F42, F43 and F44 are implemented; batch G below is the
-> follow-up pass, where G1–G9 and G12–G19 are implemented and G10, G11 and G13–G15
+> follow-up pass, where G1–G9 and G12–G19 are implemented and G10, G11, G14 and G15
 > are open — see
 > [plans/2026-11-17-data-safety-three.md](superpowers/plans/2026-11-17-data-safety-three.md).
 > D29's three product decisions were answered before it was built; the chosen paths are
@@ -391,8 +391,17 @@ user had typed.
   preview: `?` listed 5 groups and 20 rows, `>inspector` opened CONTEXT INSPECTOR — ARIA and it
   stayed open, `>facts` opened CHAT FACTS, Enter on “sync” still opened SYNC, and typing `?`
   into the composer typed a question mark instead of opening the sheet. *(M)*
-- **G13.** **Settings search.** A keyword filter over the sections as Settings keeps
-  growing. *(M)*
+- **G13 — done.** **Settings search.** Settings had a filter, but it read only visible text:
+  placeholders — including every example format — were invisible to it, an unmatched query
+  silently showed an empty panel, and the first result could sit below the fold. The filter now
+  reads labels, hints, option text, placeholders and aria-labels; a section opens for its own
+  title or for any row inside it (so “theme” keeps the theme cards together); the header reports
+  “N sections” or “No settings match”; the first match is scrolled into view; Escape clears the
+  query instead of closing Settings, and switching tabs starts a fresh search. Pinned by
+  `test/settings-search.test.js` (17 assertions, including that every section maps to a tab, so
+  clearing a search cannot strand a section). Checked in the preview: “sk-” → API KEY,
+  “temperature” → one section, “zzzz” → No settings match, Escape emptied the box with Settings
+  still open, and switching to DATA cleared the query and showed its four sections. *(M)*
 - **G14.** **Mobile layout pass.** `100dvh`, safe-area insets, composer above the keyboard,
   and the assist UI as a bottom sheet on narrow screens. *(M)*
 - **G15.** **Avatar crop and fallback.** Pan/zoom crop on upload and an initials fallback
@@ -464,8 +473,7 @@ user had typed.
 Everything marked done above is shipped; this list is only the open items, in the order they
 should be tackled.
 
-1. **G13** — settings search (M)
-2. **G14** — mobile layout pass (M)
-3. **G15** — avatar crop and fallback (S)
-4. **G10** — field-scoped character generation (M)
-5. **G11** — virtualized transcript (L)
+1. **G14** — mobile layout pass (M)
+2. **G15** — avatar crop and fallback (S)
+3. **G10** — field-scoped character generation (M)
+4. **G11** — virtualized transcript (L)

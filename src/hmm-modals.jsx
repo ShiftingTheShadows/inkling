@@ -382,6 +382,7 @@ function SettingsModal({ onClose }) {
   const settingsBodyRef = useRef(null);
   const [tab, setTab] = useState('model');
   const [settingsQuery, setSettingsQuery] = useState('');
+  const [settingsMatches, setSettingsMatches] = useState(null); // null = not searching
   const SETTINGS_TABS = [
     ['model', 'MODEL & KEYS'],
     ['behavior', 'BEHAVIOR'],
@@ -405,12 +406,24 @@ function SettingsModal({ onClose }) {
   };
   const switchTab = id => {
     setTab(id);
+    setSettingsQuery('');
     settingsBodyRef.current?.scrollTo?.({ top: 0 });
   };
+  // G13: the filter reads the same text a person would — labels, hints, option
+  // text, and placeholders (which hold the example formats), so "sk-" finds the
+  // key field even though the box is empty. A section is shown for its title or
+  // for any row inside it, and the first row lands in view instead of leaving the
+  // user to scroll and hope.
   useEffect(() => {
     const root = settingsBodyRef.current;
     if (!root) return;
     const q = settingsQuery.trim().toLowerCase();
+    const readable = el => {
+      const fields = [...el.querySelectorAll('input, textarea, select')]
+        .map(i => `${i.getAttribute('placeholder') || ''} ${i.getAttribute('aria-label') || ''}`)
+        .join(' ');
+      return `${el.textContent || ''} ${fields}`.toLowerCase();
+    };
     const groups = [];
     [...root.children].forEach(col => {
       let group = null;
@@ -423,15 +436,21 @@ function SettingsModal({ onClose }) {
         }
       });
     });
+    let firstHit = null;
+    let sections = 0;
     groups.forEach(({ id, title, items }) => {
-      const hit = el => el.textContent.toLowerCase().includes(q);
+      const hit = el => readable(el).includes(q);
+      const wants = q ? items.some(x => x !== title && hit(x)) || hit(title) : id === tab;
+      if (q && wants) sections += 1;
       items.forEach(el => {
-        const show = q
-          ? (el === title ? items.some(x => x !== title && hit(x)) : hit(el))
-          : id === tab;
+        const show = q ? (el === title ? wants : (hit(el) || hit(title))) : id === tab;
         el.style.display = show ? '' : 'none';
+        if (show && el !== title && !firstHit) firstHit = el;
       });
     });
+    setSettingsMatches(q ? sections : null);
+    if (q && firstHit) firstHit.scrollIntoView({ block: 'nearest' });
+    if (!q) root.scrollTo?.({ top: 0 });
   }, [tab, settingsQuery]);
   const bgFileRef = useRef(null);
   // C21: a device-local asset, so it lives beside the form rather than in it.
@@ -558,9 +577,19 @@ function SettingsModal({ onClose }) {
             className="form-input settings-search"
             value={settingsQuery}
             onChange={e => setSettingsQuery(e.target.value)}
+            onKeyDown={e => {
+              // Clearing the filter is what Escape means here; closing Settings
+              // while a query is up would throw the search away.
+              if (e.key === 'Escape' && settingsQuery) { e.preventDefault(); e.stopPropagation(); setSettingsQuery(''); }
+            }}
             placeholder="Search settings…"
             aria-label="Search settings"
           />
+          {settingsMatches !== null && (
+            <span className="settings-search-count" aria-live="polite">
+              {settingsMatches === 0 ? 'No settings match' : `${settingsMatches} section${settingsMatches === 1 ? '' : 's'}`}
+            </span>
+          )}
           <button className="modal-close" onClick={onClose}>×</button>
         </div>
         <div className="settings-tabs" role="tablist" aria-label="Settings sections">

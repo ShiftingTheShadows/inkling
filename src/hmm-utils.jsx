@@ -708,6 +708,7 @@ const CHANGELOG = [
     version: '2026-11-29',
     date: 'Nov 29, 2026',
     items: [
+      'New: Settings search now reads placeholders and examples, so “sk-” finds the API key and “danger” jumps to Clear All Data. It reports how many sections matched (or that nothing did), scrolls the first match into view, and Escape clears the filter instead of closing the dialog.',
       'New: a character can carry its own voice. Assist Style / Voice in the character editor (Advanced) overrides the shared Style Guidelines for the replies and assist runs in its own chats, and the assist panel marks it VOICE: CARD so it is clear which rules are in force.',
       'New: the assist panel remembers its LENGTH, direction and tone per chat, so reopening a conversation picks up where that run left off.',
       'New: `?` opens a shortcut sheet listing every binding by context (anywhere, in a chat, in the composer, editing a message, in the palette). The command palette also runs actions now: start the query with > and type what you want to do — >summarize, >new chat, >export, >present — and it runs against the open chat instead of opening a dialog about it.',
