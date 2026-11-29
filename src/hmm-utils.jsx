@@ -695,6 +695,7 @@ const CHANGELOG = [
     version: '2026-11-29',
     date: 'Nov 29, 2026',
     items: [
+      'New: summarizing is undoable. The summary keeps everything it folded away, so ↺ UNDO SUMMARY on the summary card (or Undo Summary in More actions) puts the whole transcript back exactly as it was — same messages, order and timestamps — and still works after a reload. Undo removes the summary itself, so it cannot be used twice; a summary predating this cannot be undone and says so.',
       'New: the AI assist can work on a message, not just your draft. Every message in the transcript has a ✦ action, and selecting text inside a reply offers ASSIST SELECTION where your cursor is — either way the sidebar names who wrote it, shows the rewrite as a green/red diff, and ACCEPT / UPDATE MESSAGE writes it back into that message in place (the rest of the transcript is untouched).',
       'New: the character AI assist proposes edits as diffs too. Instead of a row of Apply chips, each proposed field shows its current text against the new text — additions green, removals struck red, with word counts — and APPLY ALL, per-field APPLY and DISMISS sit in a review strip under the conversation so a whole rewritten field can be read before it lands.',
       'New: the AI assist is a sidebar now. Open it from the sparkle in the chat header (or Ctrl+.), keep it open while you write, and pick write, enhance, continue or impersonate inside it instead of hunting for a popover. It streams as it thinks — you watch the suggestion arrive instead of waiting on a spinner — and STOP keeps whatever had already come through.',
@@ -3905,6 +3906,73 @@ function factsPromptBlock(facts = []) {
 }
 /* FACTS-END */
 
+/* SUMMARY-UNDO-START */
+// G4: summarizing is non-destructive. The messages it folds away ride on the
+// summary message itself, in their original order, so undo restores the exact
+// transcript — timestamps, branches, pinning and images — after a reload, with
+// no second store to keep in sync and nothing left orphaned if the summary is
+// removed. They are not duplicated in the chat: fold removes them from the list
+// and carries them here.
+const SUMMARY_KEEP = 4;
+
+function summaryFold(messages, { summary = '', keep = SUMMARY_KEEP, id = '', at = '' } = {}) {
+  const list = (Array.isArray(messages) ? messages : []).filter(Boolean);
+  const wanted = Number(keep);
+  const keepCount = Math.max(0, Math.min(Number.isFinite(wanted) ? Math.round(wanted) : SUMMARY_KEEP, list.length));
+  const hidden = list.slice(0, list.length - keepCount);
+  if (!hidden.length) return null;
+  return {
+    msg: {
+      id: id || `sum-${Date.now().toString(36)}`,
+      role: 'assistant',
+      content: `[CONTEXT SUMMARY]\n${String(summary || '').trim()}`,
+      timestamp: at || new Date().toISOString(),
+      narrator: true,
+      pinned: true,
+      isSummary: true,
+      summaryCount: hidden.length,
+      hiddenIds: hidden.map(m => m.id).filter(Boolean),
+      hiddenMessages: hidden,
+    },
+    kept: list.slice(list.length - keepCount),
+  };
+}
+
+// The newest summary that still carries what it folded. Summaries made before
+// this existed carry no payload and cannot be undone — the UI says so instead of
+// silently dropping messages.
+function summaryUndoable(messages) {
+  const list = Array.isArray(messages) ? messages : [];
+  for (let i = list.length - 1; i >= 0; i--) {
+    const m = list[i];
+    if (m && m.isSummary && Array.isArray(m.hiddenMessages) && m.hiddenMessages.length) return { index: i, msg: m };
+  }
+  return null;
+}
+
+// Undo the newest summary: drop it and splice its messages back where it stood,
+// skipping any id that is already in the transcript so an undo can never
+// duplicate a message.
+function summaryUndo(messages) {
+  const list = Array.isArray(messages) ? messages : [];
+  const hit = summaryUndoable(list);
+  if (!hit) return null;
+  const present = new Set(list.filter(Boolean).map(m => m.id).filter(Boolean));
+  const restored = hit.msg.hiddenMessages.filter(m => m && !present.has(m.id));
+  if (!restored.length) return null;
+  return {
+    messages: [...list.slice(0, hit.index), ...restored, ...list.slice(hit.index + 1)],
+    restored: restored.length,
+    summaryId: hit.msg.id || '',
+  };
+}
+
+function summaryUndoCount(messages) {
+  const hit = summaryUndoable(messages);
+  return hit ? hit.msg.hiddenMessages.length : 0;
+}
+/* SUMMARY-UNDO-END */
+
 /* AI-ERRORS-START */
 // F9 — one generic toast for a missing key, a 401 and a 429 tells the user
 // nothing about what to do next. Classify the failure once and say it plainly.
@@ -3976,6 +4044,7 @@ Object.assign(window, {
   shouldAutoSummarize, utilitySettings,   assistReviewNext, assistReviewText, assistReviewCycle,
   assistScopeFromDraft, assistScopeSplice, assistTonePresets, assistToneHint,
   assistDiff, assistDiffStats, assistCleanText, assistStreamText,
+  summaryFold, summaryUndo, summaryUndoable, summaryUndoCount,
   assistSelectionIn, assistMessageTarget, assistTargetSplice,
   groupContinueSpeaker,
   assistFeedbackAdd, assistFeedbackBlock, AUDIT_FIELDS, auditCardPrompt, normalizeAuditFindings,

@@ -10,6 +10,7 @@ const { AppCtx, S, genId, estimateTokens, contextTokensFromMessages, modelContex
   sceneBeats, distillChatPrompt, normalizeDistilledFields, auditDriftPrompt, normalizeDriftFindings,
   fragmentPrompt, fragmentSplice, fragmentToneHint, classifyAIError,
   buildChapters, storySoFarPrompt, normalizeStoryRecap,
+  summaryFold, summaryUndo, summaryUndoCount,
   addFact, updateFact, deleteFact } = window;
 const { CharAvatar, Textbox } = window;
 
@@ -87,7 +88,7 @@ function SearchSources({ search, streaming }) {
   );
 }
 
-function Message({ msg, char, settings, isStreaming, isLatest, grouped, onDelete, onCopy, onRegen, onRegenGuided, onEdit, onInPlace, onBranch, onPin, onChoice, onResizeTextbox, onFix, onAssist, present }) {
+function Message({ msg, char, settings, isStreaming, isLatest, grouped, onDelete, onCopy, onRegen, onRegenGuided, onEdit, onInPlace, onBranch, onPin, onChoice, onResizeTextbox, onFix, onAssist, onUndoSummary, present }) {
   const isUser = msg.role === 'user';
   const isNarrator = msg.narrator;
   const author = isNarrator ? 'NARRATOR' : (isUser ? (settings?.activePersona?.name || 'You') : char.name);
@@ -230,12 +231,21 @@ function Message({ msg, char, settings, isStreaming, isLatest, grouped, onDelete
             {rewriteError && <div className="msg-rewrite-error">{rewriteError}</div>}
           </div>
         ) : msg.isSummary ? (
-          <details style={{ border: '1px solid var(--border2)', background: 'var(--surface2)', padding: '7px 10px', margin: '2px 0' }}>
-            <summary style={{ cursor: 'pointer', fontSize: 11, color: 'var(--text2)', letterSpacing: '0.06em' }}>
-              Earlier context summarized{msg.summaryCount ? ` · ${msg.summaryCount} message${msg.summaryCount === 1 ? '' : 's'}` : ''}
-            </summary>
-            <div className="msg-content" style={{ marginTop: 8, opacity: 0.85 }} dangerouslySetInnerHTML={{ __html: renderMarkdown(textContent.replace(/^\[CONTEXT SUMMARY\]\s*/, '')) }} />
-          </details>
+          <>
+            <details className="msg-summary" style={{ border: '1px solid var(--border2)', background: 'var(--surface2)', padding: '7px 10px', margin: '2px 0' }}>
+              <summary style={{ cursor: 'pointer', fontSize: 11, color: 'var(--text2)', letterSpacing: '0.06em' }}>
+                Earlier context summarized{msg.summaryCount ? ` · ${msg.summaryCount} message${msg.summaryCount === 1 ? '' : 's'}` : ''}
+              </summary>
+              <div className="msg-content" style={{ marginTop: 8, opacity: 0.85 }} dangerouslySetInnerHTML={{ __html: renderMarkdown(textContent.replace(/^\[CONTEXT SUMMARY\]\s*/, '')) }} />
+            </details>
+            {/* G4: the summary is reversible — the messages it replaced are on it. */}
+            {msg.hiddenMessages?.length ? (
+              <button type="button" className="msg-summary-undo" onClick={() => onUndoSummary?.(msg.id)}
+                title="Put the messages this summary replaced back, exactly as they were">
+                ↺ UNDO SUMMARY · RESTORE {msg.hiddenMessages.length} MESSAGE{msg.hiddenMessages.length === 1 ? '' : 'S'}
+              </button>
+            ) : null}
+          </>
         ) : char?.textboxStyle && char.textboxStyle !== 'none' && msg.role === 'assistant' ? (
           <Textbox
             char={char}
@@ -274,9 +284,9 @@ function Message({ msg, char, settings, isStreaming, isLatest, grouped, onDelete
           )}
           <div className="msg-actions">
             {/* G19: any message in the transcript can be the assist's source. */}
-            <button className="msg-action-btn" onClick={() => onAssist?.(msg.id)} title="Assist this message — rewrite it as a diff">
+            {!msg.isSummary && <button className="msg-action-btn" onClick={() => onAssist?.(msg.id)} title="Assist this message — rewrite it as a diff">
               <svg width="11" height="11" viewBox="0 0 24 24" fill="none"><path d="M12 3L13.4 8.6L19 10L13.4 11.4L12 17L10.6 11.4L5 10L10.6 8.6L12 3Z" stroke="currentColor" strokeWidth="1.7" strokeLinejoin="round"/><path d="M18.5 15.5L19.2 18.3L22 19L19.2 19.7L18.5 22.5L17.8 19.7L15 19L17.8 18.3L18.5 15.5Z" fill="currentColor"/></svg>
-            </button>
+            </button>}
             <button className="msg-action-btn" onClick={() => onPin?.(msg.id)} title={msg.pinned ? 'Unpin from context' : 'Pin to context'}>
               {msg.pinned ? '📌' : <svg width="11" height="11" viewBox="0 0 24 24" fill="none"><path d="M12 17V22M8 7L8 11L4 14V16H20V14L16 11L16 7L18 5H6L8 7Z" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round"/></svg>}
             </button>
@@ -1132,7 +1142,15 @@ function ChatView() {
     ctx.addToast('Message updated', 'success');
   };
 
-  const deleteMessage = id => setMessages(prev => { const f = prev.filter(m => m.id !== id); saveAndSync(f); return f; });
+  const deleteMessage = id => setMessages(prev => {
+    const target = prev.find(m => m.id === id);
+    // G4: deleting a summary is the one way to lose what it folded away, so it
+    // asks first and points at the reversible action instead.
+    if (target?.isSummary && target.hiddenMessages?.length
+      && !window.confirm(`Delete this summary? The ${target.hiddenMessages.length} messages it folded away will be gone for good. Use Undo Summary to bring them back instead.`)) return prev;
+    const f = prev.filter(m => m.id !== id);
+    saveAndSync(f); return f;
+  });
 
   const togglePin = id => setMessages(prev => {
     const f = prev.map(m => m.id === id ? { ...m, pinned: !m.pinned } : m);
@@ -1189,24 +1207,26 @@ function ChatView() {
     try {
       const summary = await summarizeMessages(messages, char, settings);
       if (!summary) throw new Error('Summary returned empty');
-      // Mark all but last 4 messages as hidden, prepend a summary message
-      const summaryMsg = {
-        id: genId(),
-        role: 'assistant',
-        content: `[CONTEXT SUMMARY]\n${summary}`,
-        timestamp: new Date().toISOString(),
-        narrator: true,
-        pinned: true,
-        isSummary: true,
-        summaryCount: messages.length - 4,
-      };
-      const kept = messages.slice(-4);
-      const f = [summaryMsg, ...kept];
+      // G4: the summary carries every message it replaces, so the transcript is
+      // never destroyed — the last four stay visible and the rest are undoable.
+      const folded = summaryFold(messages, { summary, id: genId(), at: new Date().toISOString() });
+      if (!folded) throw new Error('Nothing to summarize');
+      const f = [folded.msg, ...folded.kept];
       setMessages(f);
       saveAndSync(f);
       ctx.addToast(auto ? `Context ${Math.round(tokenPct)}% full — earlier messages summarized` : 'Conversation summarized', 'success');
     } catch(e) { ctx.addToast(`Summarize error: ${e.message}`, 'error'); }
     setGenerating(false);
+  };
+
+  // G4: put back exactly what the last summary replaced, then forget the summary
+  // itself (so it cannot linger as a message or be undone twice).
+  const undoSummary = () => {
+    const res = summaryUndo(messages);
+    if (!res) { ctx.addToast('Nothing to undo — this summary predates undo', 'warning'); return; }
+    setMessages(res.messages);
+    saveAndSync(res.messages);
+    ctx.addToast(`${res.restored} message${res.restored === 1 ? '' : 's'} restored`, 'success');
   };
 
   // B10: at ~75% of the context window, fold the oldest turns into a summary on
@@ -1630,6 +1650,8 @@ function ChatView() {
   // chapters, and a chapter should still know about messages search hides.
   const chapters = buildChapters(messages);
   const chapterOf = new Map(chapters.map(c => [c.msgId, c]));
+  // G4: how many messages the newest summary could bring back.
+  const undoableSummary = summaryUndoCount(messages);
 
   // G19: what the panel is working on — the message the user picked, or the
   // draft in the composer.
@@ -1793,6 +1815,9 @@ function ChatView() {
                   {headerMenuItem(`Facts & Continuity${facts.length ? ` (${facts.length})` : ''}`,
                     <svg width="14" height="14" viewBox="0 0 24 24" fill="none"><path d="M5 4H16L19 7V20H5V4Z" stroke="currentColor" strokeWidth="2" strokeLinejoin="round"/><path d="M8 9H16M8 13H16M8 17H12" stroke="currentColor" strokeWidth="2" strokeLinecap="round"/></svg>,
                     () => setFactsOpen(true))}
+                  {undoableSummary > 0 && headerMenuItem(`Undo Summary (${undoableSummary} message${undoableSummary === 1 ? '' : 's'})`,
+                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none"><path d="M3 10V4H9" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"/><path d="M3.5 10A9 9 0 1 1 4 16" stroke="currentColor" strokeWidth="2" strokeLinecap="round"/></svg>,
+                    undoSummary)}
                   {headerMenuItem('Chapters & Story So Far',
                     <svg width="14" height="14" viewBox="0 0 24 24" fill="none"><path d="M4 4H9C10.7 4 12 5.3 12 7V20C12 18.3 10.7 17 9 17H4V4Z" stroke="currentColor" strokeWidth="2" strokeLinejoin="round"/><path d="M20 4H15C13.3 4 12 5.3 12 7V20C12 18.3 13.3 17 15 17H20V4Z" stroke="currentColor" strokeWidth="2" strokeLinejoin="round"/></svg>,
                     () => setChaptersOpen(true))}
@@ -1937,6 +1962,7 @@ function ChatView() {
               onResizeTextbox={resizeTextbox}
               onFix={() => ctx.openModal('settings')}
               onAssist={pickMessageTarget}
+              onUndoSummary={undoSummary}
               present={present}
             />}
             </React.Fragment>
