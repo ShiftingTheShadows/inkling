@@ -3616,8 +3616,24 @@ function SyncModal({ onClose }) {
   const [cryptoPass2, setCryptoPass2] = useState('');
   const [cryptoOld, setCryptoOld] = useState('');
   const [cryptoRemember, setCryptoRemember] = useState(true);
-  const refreshCrypto = () => { setCryptoMeta(SyncCrypto.meta()); setCryptoUnlocked(SyncCrypto.unlocked()); };
+  const refreshCrypto = () => { setCryptoMeta(SyncCrypto.meta()); setCryptoUnlocked(SyncCrypto.unlocked()); setKeys(GistSync.keysSummary()); };
   const clearCryptoFields = () => { setCryptoPass(''); setCryptoPass2(''); setCryptoOld(''); };
+
+  // Which keys the next push carries, and whether they can be sealed yet.
+  const [keys, setKeys] = useState(() => GistSync.keysSummary());
+  const [syncApiKeys, setSyncApiKeys] = useState(() => !!S.settings().syncApiKeys);
+  const setSyncProviderKeys = (v) => {
+    setSyncApiKeys(v);
+    S.saveSettings({ ...S.settings(), syncApiKeys: v });
+    setKeys(GistSync.keysSummary());
+  };
+  const keysNote = (res) => {
+    const included = (res && res.keys) || 0;
+    if (included) return ` · ${included} key${included === 1 ? '' : 's'} included, encrypted`;
+    const wanted = GistSync.keysSummary();
+    if (!wanted.count) return '';
+    return ' · no keys were included: unlock sync encryption (or set a passphrase) to carry them';
+  };
 
   useEffect(() => {
     // The remembered key loads asynchronously at boot; re-check when the modal
@@ -3637,6 +3653,16 @@ function SyncModal({ onClose }) {
     // F42: chats are lazy now, so comparing counts waits for the full load.
     const stats = await GistSync.previewRestore(data);
     setRestorePrompt({ data, source, stats });
+  };
+  // Applied keys are part of the restore; encrypted-but-locked keys are worth
+  // saying out loud so nobody wonders where their Tavily key went.
+  const secretsNote = (sec) => {
+    if (!sec || !sec.state || sec.state === 'none') return '';
+    if (sec.state === 'applied') return ` · ${sec.count} key${sec.count === 1 ? '' : 's'} restored`;
+    if (sec.state === 'locked') return ' · this backup holds encrypted keys — UNLOCK to apply them';
+    if (sec.state === 'needs-passphrase') return ' · this backup holds encrypted keys — set up sync encryption with the passphrase used on the other device to apply them';
+    if (sec.state === 'wrong-passphrase') return ' · the keys in this backup were sealed with a different passphrase, so they were not applied';
+    return '';
   };
   const restoreCounts = st => {
     if (!st) return 'No local data to compare.';
@@ -3660,15 +3686,15 @@ function SyncModal({ onClose }) {
       const stats = await GistSync.restorePayload(data, { mode: restoreMode });
       setRestorePrompt(null);
       if (restoreMode === 'replace') {
-        setS('success', `Replaced local data with the ${source} backup — reloading…`);
+        setS('success', `Replaced local data with the ${source} backup${secretsNote(stats && stats.secrets)} — reloading…`);
         ctx.addToast('Data replaced — reloading...', 'success');
         setTimeout(() => window.location.reload(), 1400);
       } else if (stats && stats.changed > 0) {
-        setS('success', `Merged ${stats.changed} change${stats.changed === 1 ? '' : 's'} from the ${source} backup — reloading…`);
+        setS('success', `Merged ${stats.changed} change${stats.changed === 1 ? '' : 's'} from the ${source} backup${secretsNote(stats.secrets)} — reloading…`);
         ctx.addToast('Backup merged — reloading...', 'success');
         setTimeout(() => window.location.reload(), 1400);
       } else {
-        setS('info', 'Already up to date — nothing to merge.');
+        setS('info', 'Already up to date — nothing to merge.' + secretsNote(stats && stats.secrets));
       }
     } catch (e) { setS('error', e.message); }
   };
@@ -3720,6 +3746,11 @@ function SyncModal({ onClose }) {
     try {
       await SyncCrypto.enable(cryptoPass, { remember: cryptoRemember });
       clearCryptoFields(); refreshCrypto();
+      if (provider === 'gist') {
+        setS('success', `Encryption is on for this device. Press PUSH to save the backup with your ${GistSync.keysSummary().count} key(s) sealed inside it.`);
+        ctx.addToast('Encryption enabled', 'success');
+        return;
+      }
       if (railwayUrl.trim() && railwayToken.trim()) {
         const replace = window.confirm(
           'Replace the backup on the sync server with this device\'s encrypted copy?\n\n' +
@@ -3797,9 +3828,11 @@ function SyncModal({ onClose }) {
     if (!token.trim()) { setS('error', 'Paste your GitHub token first'); return; }
     setBusy(true); setStatus(null);
     try {
-      const id = await GistSync.push(token.trim(), gistId.trim() || null);
+      const res = await GistSync.push(token.trim(), gistId.trim() || null);
+      const id = typeof res === 'string' ? res : res.id;
       saveGist(id);
-      setS('success', `Saved to gist ${id.slice(0,8)}… — all data synced ✓`);
+      setKeys(GistSync.keysSummary());
+      setS('success', `Saved to gist ${id.slice(0,8)}… — all data synced ✓${keysNote(res)}`);
       ctx.addToast('Synced to GitHub', 'success');
     } catch(e) { setS('error', e.message); }
     setBusy(false);
@@ -3848,9 +3881,11 @@ function SyncModal({ onClose }) {
             <div className="info-panel-title">HOW IT WORKS</div>
             Characters, conversations, personas, lorebook &amp; preferences get saved to a <strong>private GitHub Gist</strong> on your account.
             Load it back on any device by entering the same token + gist ID.<br/>
-            <span style={{ color: 'var(--accent2)' }}>API keys &amp; your jailbreak prompt are NEVER synced — they stay only on this device.</span>
+            <span style={{ color: 'var(--accent2)' }}>
+              API keys are never written in the clear: search and image-host keys travel inside an encrypted block when a passphrase is set, and your jailbreak prompt stays on this device.
+            </span>
             <div style={{ marginTop: 6, color: 'var(--warning)' }}>
-              Gist backups are stored on GitHub as a private gist and are not covered by end-to-end encryption; only the Railway provider has it.
+              The rest of a gist backup is plaintext (GitHub does not scan a readable key into silence — it reports and revokes one), so nothing here is end-to-end encrypted. Only the Railway provider encrypts the whole backup.
             </div>
             <div style={{ marginTop: 8 }}>
               <button className="btn-secondary btn-sm" onClick={() => ctx.openModal('mcp-setup')}>CONNECT CLAUDE (MCP) →</button>
@@ -3915,7 +3950,9 @@ function SyncModal({ onClose }) {
             <div className="info-panel-title">HOW IT WORKS</div>
             Syncs to your own small sync server on Railway (see <code>server/</code> in the repo) backed by Postgres, instead of a GitHub gist.
             Same data, same token on every device.<br/>
-            <span style={{ color: 'var(--accent2)' }}>API keys &amp; your jailbreak prompt are NEVER synced — they stay only on this device.</span>
+            <span style={{ color: 'var(--accent2)' }}>
+              Search and image-host keys travel with the backup, encrypted with your sync passphrase; your jailbreak prompt stays on this device.
+            </span>
           </div>
 
           <div className="form-2col" style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 20 }}>
@@ -3974,10 +4011,10 @@ function SyncModal({ onClose }) {
           </>
           )}
 
-          {provider === 'railway' && (
+          {(
             <div style={{ marginTop: 20, border: '1px solid var(--border2)', background: 'var(--surface2)', padding: '14px 16px' }}>
               <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 8 }}>
-                <div style={{ fontSize: 10, fontWeight: 700, letterSpacing: '0.14em', color: 'var(--text3)' }}>END-TO-END ENCRYPTION</div>
+                <div style={{ fontSize: 10, fontWeight: 700, letterSpacing: '0.14em', color: 'var(--text3)' }}>SYNC ENCRYPTION</div>
                 <span style={{
                   fontSize: 9, fontWeight: 700, letterSpacing: '0.1em', padding: '2px 7px', border: '1px solid var(--border2)',
                   color: !cryptoMeta ? 'var(--text3)' : cryptoUnlocked ? 'var(--accent)' : 'var(--warning)',
@@ -3986,15 +4023,36 @@ function SyncModal({ onClose }) {
                 </span>
               </div>
               <div style={{ fontSize: 11, color: 'var(--text2)', lineHeight: 1.8, marginBottom: 12 }}>
-                Encrypts the backup with AES-GCM before it leaves this device. The server only ever stores ciphertext and never receives the passphrase.
+                {provider === 'gist'
+                  ? <>Seals your API keys with AES-GCM before they leave this device, so the gist only ever holds ciphertext. The rest of a gist backup stays readable, which is why keys are never written into it in the clear — GitHub reports a readable token it finds in a gist and revokes it.</>
+                  : <>Encrypts the whole backup with AES-GCM before it leaves this device. The server only ever stores ciphertext and never receives the passphrase.</>}
                 {cryptoMeta && cryptoUnlocked && (
                   <span style={{ display: 'block', fontSize: 10, color: 'var(--text3)', marginTop: 4 }}>
                     Key fingerprint {cryptoMeta.fingerprint} · {cryptoMeta.remember ? 'remembered on this device' : 'this session only'}
                   </span>
                 )}
                 <span style={{ display: 'block', color: 'var(--warning)', marginTop: 6 }}>
-                  There is no recovery: if the passphrase is lost, the server copy cannot be read. Download a plaintext backup first if you are unsure.
+                  There is no recovery: if the passphrase is lost, {provider === 'gist' ? 'the keys inside the gist' : 'the server copy'} cannot be read. Download a plaintext backup first if you are unsure.
                 </span>
+              </div>
+
+              <div style={{ borderTop: '1px solid var(--border2)', paddingTop: 10, marginBottom: 12, display: 'flex', flexWrap: 'wrap', gap: 10, alignItems: 'center', justifyContent: 'space-between' }}>
+                <div style={{ fontSize: 11, color: 'var(--text2)', lineHeight: 1.6 }}>
+                  {keys.count} key{keys.count === 1 ? '' : 's'} in the next backup
+                  <div style={{ fontSize: 10, color: keys.encrypted || !keys.count ? 'var(--text3)' : 'var(--warning)' }}>
+                    {!keys.count
+                      ? 'Set a Tavily, Brave or image-host key in Settings and it will ride along.'
+                      : keys.encrypted
+                        ? 'Sealed and ready — a second device gets them by restoring with the same passphrase.'
+                        : keys.encryptionEnabled
+                          ? 'Locked — unlock above to include them.'
+                          : 'No passphrase yet, so no key leaves this device.'}
+                  </div>
+                </div>
+                <label style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 11, cursor: 'pointer' }}>
+                  <input type="checkbox" checked={syncApiKeys} onChange={e => setSyncProviderKeys(e.target.checked)} style={{ width: 14, height: 14, accentColor: 'var(--accent)', flexShrink: 0 }} />
+                  Also sync provider API keys
+                </label>
               </div>
 
               {!cryptoMeta && (

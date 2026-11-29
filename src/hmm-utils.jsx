@@ -615,6 +615,9 @@ const S = {
       searchMaxResults: 5,
       tavilyKey: '',
       braveKey: '',
+      // The search and image-host keys always travel encrypted with a sync
+      // backup; a provider key is a bigger blast radius, so it is opt-in.
+      syncApiKeys: false,
       uiStyle: 'modern', // 'modern' (new look) | 'legacy' (the original square interface)
       chatSegments: true, // modern chat: quoted speech and *actions* read apart from prose
       uiPolish: true, // legacy: subtle rounded corners + motion; false = the old square look
@@ -695,6 +698,9 @@ const CHANGELOG = [
     version: '2026-11-29',
     date: 'Nov 29, 2026',
     items: [
+      'Fixed: GitHub Gist sync tells you what actually went wrong. A 401 now says the token is invalid, expired or was revoked — including GitHub revoking one by itself when secret scanning finds it in a gist — a 403 separates a missing Gists permission from a rate limit, a 404 points at the gist ID and the account the token belongs to, and a backup that was written but could not be read back is no longer reported as “corrupted”. Files over GitHub\'s 1 MB API window are read through their raw copy, with a real explanation when that fails.',
+      'New: your search and image-host API keys now travel with gist and Railway sync. They sit in an AES-GCM envelope keyed by your sync passphrase, so a gist only ever holds ciphertext and GitHub\'s secret scanning has nothing readable to report and revoke. Provider API keys stay behind unless you tick “Also sync provider API keys” in Sync; a device without the passphrase keeps its own keys and the restore says which keys it could not open.',
+      'Changed: sync encryption is no longer buried in the Railway tab — the passphrase panel is on both tabs, shows how many keys the next backup carries, and the Gist tab says plainly which half of its backup is encrypted and which is not.',
       'New: the character assist shows its thinking. While Quick Generate or a chat reply runs, a trace opens under it with the model\'s own reasoning as it streams and a live timer; when it finishes it collapses to “thought for 4s” so you can read why it chose that opening. Providers expose this differently and none of them do it unasked — Claude is asked for extended thinking (and asked again without it if the model refuses), while DeepSeek/OpenRouter-style reasoning is displayed whenever the model sends it. Models that share nothing say so instead of pretending.',
       'New: the assist shows its web searches. The trace names each query and links every source it read, live and afterwards, in Quick Generate as well as chat — and the 🌐 WEB toggle is now remembered instead of lasting one panel session. A failed search says so instead of disappearing.',
       'Fixed: proposed character fields from the assist no longer vanish because of a fence. The reader accepts ```edit, ```json, a bare ```, no fence at all, and a block cut off by the token limit — plus snake_case keys, smart quotes, trailing commas and a list where a string was asked for. If a block truly cannot be read, the reply hides it and says so instead of silently applying nothing.',
@@ -2684,11 +2690,207 @@ function mergePayloads(local, remote, opts = {}) {
 }
 /* MERGE-EXPORTS-END */
 
+/* SYNC-SECRETS-START */
+// Keys a second device needs, minus the ones GitHub reacts to. A gist is read by
+// secret scanning, which reports any recognisable token it finds and revokes it
+// — that is the alarm, and it is why buildPayload has always blanked keys. They
+// travel instead as an AES-GCM envelope (same cipher as the Railway blob, keyed
+// by the sync passphrase), so the file on GitHub only ever holds ciphertext.
+// Search and image-host keys are small and annoying to retype, so they always
+// ride along; a provider key is a bigger blast radius, so it is opt-in.
+function syncSecretGroups(settings) {
+  const s = settings || {};
+  const always = {
+    tavilyKey: String(s.tavilyKey || ''),
+    braveKey: String(s.braveKey || ''),
+    imageHostApiKey: String(s.imageHostApiKey || ''),
+  };
+  const optIn = {
+    apiKey: String(s.apiKey || ''),
+    localApiKey: String(s.localApiKey || ''),
+  };
+  const providerKeys = {};
+  Object.entries(s.providers || {}).forEach(([id, p]) => {
+    if (p && typeof p.key === 'string' && p.key.trim()) providerKeys[id] = p.key;
+  });
+  return { always, optIn, providerKeys };
+}
+
+// Only non-empty values, so a blank on this device never blanks the other one.
+function collectSyncedSecrets(settings, { includeProviderKeys = false } = {}) {
+  const groups = syncSecretGroups(settings);
+  const out = {};
+  Object.entries(groups.always).forEach(([k, v]) => { if (v.trim()) out[k] = v; });
+  if (includeProviderKeys) {
+    Object.entries(groups.optIn).forEach(([k, v]) => { if (v.trim()) out[k] = v; });
+    if (Object.keys(groups.providerKeys).length) out.providers = groups.providerKeys;
+  }
+  return out;
+}
+
+function countSyncedSecrets(secrets) {
+  const s = secrets || {};
+  let n = 0;
+  ['tavilyKey', 'braveKey', 'imageHostApiKey', 'apiKey', 'localApiKey'].forEach(k => { if (typeof s[k] === 'string' && s[k].trim()) n++; });
+  if (s.providers && typeof s.providers === 'object') n += Object.keys(s.providers).length;
+  return n;
+}
+
+// Applies a decrypted secret block onto this device's settings. Missing or
+// blank fields are left alone: a device that only ever set a Tavily key must
+// not wipe the imgbb key another device has.
+function applySyncedSecrets(settings, secrets) {
+  const next = { ...(settings || {}) };
+  const s = secrets || {};
+  ['tavilyKey', 'braveKey', 'imageHostApiKey', 'apiKey', 'localApiKey'].forEach(k => {
+    if (typeof s[k] === 'string' && s[k].trim()) next[k] = s[k];
+  });
+  if (s.providers && typeof s.providers === 'object') {
+    const providers = { ...(next.providers || {}) };
+    Object.entries(s.providers).forEach(([id, key]) => {
+      if (typeof key !== 'string' || !key.trim()) return;
+      providers[id] = { ...(providers[id] || {}), key };
+    });
+    next.providers = providers;
+  }
+  return next;
+}
+
+// What a payload carries in place of the keys. The jailbreak prompt stays
+// local: it is prose, not a credential, and nothing about it needs to travel.
+function stripSyncedSecrets(settings) {
+  const s = { ...(settings || {}) };
+  ['apiKey', 'localApiKey', 'globalPrompt', 'tavilyKey', 'braveKey', 'imageHostApiKey'].forEach(k => { delete s[k]; });
+  s.providers = Object.fromEntries(Object.entries(s.providers || {}).map(([id, p]) => [id, { ...p, key: '' }]));
+  return s;
+}
+/* SYNC-SECRETS-END */
+
+/* GIST-API-START */
+// GitHub answers a failing token with a bare status line, so "GitHub 403:
+// Forbidden" used to be the whole story for four different problems. These map
+// the status plus GitHub's own message onto something a person can act on.
+function githubErrorDetail(bodyText) {
+  if (!bodyText) return '';
+  if (typeof bodyText === 'object') return typeof bodyText.message === 'string' ? bodyText.message : '';
+  try {
+    const j = JSON.parse(bodyText);
+    return j && typeof j.message === 'string' ? j.message : '';
+  } catch { return String(bodyText).slice(0, 160); }
+}
+
+function githubSyncErrorMessage(status, bodyText, { action = 'sync', rateLimitRemaining = null, network = false } = {}) {
+  const detail = githubErrorDetail(bodyText);
+  const said = detail ? ` GitHub said: “${detail}”.` : '';
+  if (network) return 'Could not reach GitHub — check the connection and try again. Nothing was sent.';
+  if (status === 401) {
+    return 'GitHub rejected the token (401). It is invalid, expired, or was revoked — GitHub revokes a token by itself when secret scanning finds it inside a gist. Create a new token with Gists → Read and write and paste it here.' + said;
+  }
+  if (status === 403 || status === 429 || (detail && /rate limit/i.test(detail))) {
+    if (status === 429 || rateLimitRemaining === '0' || /rate limit/i.test(detail)) {
+      return `GitHub is rate-limiting this token (${status}). Wait an hour, or use a token with fewer other API calls.` + said;
+    }
+    return `This token may not ${action} (403). A fine-grained token needs Gists → Read and write, and a classic token needs the gist scope.` + said;
+  }
+  if (status === 404) {
+    return `GitHub could not find that gist with this token (404). Check the gist ID — a fine-grained token only sees gists on the account it was issued for, and an empty ID means "create a new one".` + said;
+  }
+  if (status === 422) {
+    return 'GitHub refused the backup (422) — it was rejected as invalid or too large. A gist file holds up to 10 MB; very large avatar images are the usual reason.' + said;
+  }
+  if (status >= 500) return `GitHub is having trouble on its side (${status}). Try again in a minute.` + said;
+  return `GitHub ${status}${action ? ` while trying to ${action}` : ''}${detail ? `: “${detail}”` : ''}.`;
+}
+
+function githubSyncError(status, bodyText, opts) {
+  const err = new Error(githubSyncErrorMessage(status, bodyText, opts));
+  err.status = status;
+  return err;
+}
+
+// The API stops at 1 MB per file and flags the rest; raw_url is CORS-open and
+// serves the whole file. Only JSON parse failures mean real corruption.
+function gistFileOf(json, filename) {
+  const file = json && json.files ? json.files[filename] : null;
+  if (!file) return null;
+  return { content: typeof file.content === 'string' ? file.content : '', truncated: !!file.truncated, rawUrl: file.raw_url || '' };
+}
+/* GIST-API-END */
+
 // ── GitHub Gist Sync ─────────────────────────────────────────────
 const GistSync = {
   FILENAME: 'hmm-data.json',
   headers(token) {
     return { 'Authorization': `Bearer ${token}`, 'Content-Type': 'application/json', 'Accept': 'application/vnd.github+json' };
+  },
+  // One request with GitHub's failure turned into a sentence that names the fix.
+  async request(method, url, token, body, action) {
+    let r;
+    try {
+      r = await fetch(url, { method, headers: this.headers(token), body: body === undefined ? undefined : JSON.stringify(body) });
+    } catch {
+      throw githubSyncError(0, '', { action, network: true });
+    }
+    if (!r.ok) {
+      const text = await r.text().catch(() => '');
+      const remaining = r.headers && typeof r.headers.get === 'function' ? r.headers.get('x-ratelimit-remaining') : null;
+      throw githubSyncError(r.status, text, { action, rateLimitRemaining: remaining });
+    }
+    return r;
+  },
+  // What the next push would carry, for the sync UI.
+  keysSummary() {
+    const settings = S.settings();
+    const count = countSyncedSecrets(collectSyncedSecrets(settings, { includeProviderKeys: !!settings.syncApiKeys }));
+    return { count, encryptionEnabled: SyncCrypto.enabled(), encrypted: SyncCrypto.enabled() && SyncCrypto.unlocked() };
+  },
+  // Full file text, following GitHub's truncation to the raw copy when needed.
+  async fileText(json, filename) {
+    const file = gistFileOf(json, filename);
+    if (!file) return null;
+    if (!file.truncated) return file.content;
+    if (!file.rawUrl) throw new Error(`That backup is larger than GitHub's 1 MB API window and has no raw copy to read.`);
+    let r;
+    try { r = await fetch(file.rawUrl); } catch { r = null; }
+    if (!r || !r.ok) {
+      throw new Error(`That backup is larger than GitHub's 1 MB API window and its raw copy could not be read${r ? ` (${r.status})` : ''}. Open the gist on github.com to check it, or shrink avatars to keep the backup under 1 MB.`);
+    }
+    return r.text();
+  },
+  // Payload plus the encrypted key block, when this device has a passphrase.
+  // Returns the payload unchanged when encryption is off or locked — a gist can
+  // never contain a plaintext key.
+  async sealedPayload(key = null, salt = null, iterations = null) {
+    await __loadAllChats();
+    const payload = this.buildPayload();
+    let secretKey = key;
+    if (!secretKey && SyncCrypto.enabled()) secretKey = await SyncCrypto.requireKey().catch(() => null);
+    if (!secretKey) return payload;
+    const settings = S.settings();
+    const secrets = collectSyncedSecrets(settings, { includeProviderKeys: !!settings.syncApiKeys });
+    const count = countSyncedSecrets(secrets);
+    if (!count) return payload;
+    const meta = SyncCrypto.meta() || {};
+    payload.secrets = await encryptSyncPayload(secrets, secretKey, salt || meta.salt, iterations || meta.iterations);
+    payload.secretsCount = count;
+    return payload;
+  },
+  // Applies the encrypted key block of a restored backup. Never touched when
+  // this device has no key for it, so a locked device keeps its own keys.
+  async restoreSecrets(data) {
+    const env = data && data.secrets;
+    if (!isEncryptedSyncBlob(env)) return { count: 0, state: 'none' };
+    const expected = Number(data.secretsCount) || 0;
+    if (!SyncCrypto.enabled()) return { count: expected, state: 'needs-passphrase' };
+    if (!SyncCrypto.unlocked()) await SyncCrypto.loadRemembered();
+    if (!SyncCrypto.unlocked()) return { count: expected, state: 'locked' };
+    try {
+      const secrets = await decryptSyncPayload(env, await SyncCrypto.requireKey());
+      S.saveSettings(applySyncedSecrets(S.settings(), secrets));
+      return { count: countSyncedSecrets(secrets), state: 'applied' };
+    } catch {
+      return { count: expected, state: 'wrong-passphrase' };
+    }
   },
   buildPayload() {
     // F42: a payload built while chat bodies are still lazy would ship empty
@@ -2703,14 +2905,13 @@ const GistSync = {
       const ac = S.assistChat(c.id);
       if (ac.length) assistChats[c.id] = ac; // only carry non-empty ones
     });
-    // Strip all secrets — never sync API keys to a gist (they get auto-disabled if detected)
-    const { apiKey, localApiKey, globalPrompt, tavilyKey, braveKey, imageHostApiKey, ...safeSettings } = S.settings();
-    // Keys now live inside settings.providers — blank every profile's key too.
-    const providers = Object.fromEntries(Object.entries(safeSettings.providers || {}).map(([id, p]) => [id, { ...p, key: '' }]));
+    // Strip all secrets — a plaintext key in a gist is reported by secret
+    // scanning and revoked. sealedPayload adds them back encrypted.
+    const safeSettings = stripSyncedSecrets(S.settings());
     return {
       version: 2,
       exportedAt: new Date().toISOString(),
-      settings: { ...safeSettings, providers },
+      settings: safeSettings,
       personas: S.personas(),
       activePersonaId: S.activePersonaId(),
       characters: chars,
@@ -2771,16 +2972,21 @@ const GistSync = {
   // mode 'merge' (default) keeps local data and folds the backup in; 'replace'
   // makes this device an exact copy (settings included, secrets excepted).
   async restorePayload(data, { mode = 'merge', policy = 'sync' } = {}) {
-    if (mode === 'replace') { this.writePayload(data); return null; }
+    if (mode === 'replace') {
+      this.writePayload(data);
+      return { secrets: data ? await this.restoreSecrets(data) : { count: 0, state: 'none' } };
+    }
     await __loadAllChats();
     const preset = policy === 'import' ? MERGE_POLICIES.import : MERGE_POLICIES.sync;
     const { merged, stats } = mergePayloads(this.buildPayload(), data, { ...preset, localHasSettings: __get('hmm_settings', null) != null });
     this.writePayload(merged);
+    // After the settings write, not before: the merge can replace this device's
+    // settings wholesale, and the restored keys must not be undone by it.
+    stats.secrets = data ? await this.restoreSecrets(data) : { count: 0, state: 'none' };
     return stats;
   },
   async push(token, gistId) {
-    await __loadAllChats();
-    const payload = this.buildPayload();
+    const payload = await this.sealedPayload();
     const content = JSON.stringify(payload, null, 2);
 
     // Safety check: make sure it's valid JSON before sending
@@ -2789,57 +2995,53 @@ const GistSync = {
     const body = { description: 'Inkling Roleplay App — auto backup', public: false, files: { [this.FILENAME]: { content } } };
     let id;
     if (gistId) {
-      const r = await fetch(`https://api.github.com/gists/${gistId}`, { method: 'PATCH', headers: this.headers(token), body: JSON.stringify(body) });
-      if (!r.ok) throw new Error(`GitHub ${r.status}: ${r.statusText}`);
+      await this.request('PATCH', `https://api.github.com/gists/${gistId}`, token, body, 'update the gist');
       id = gistId;
     } else {
-      const r = await fetch('https://api.github.com/gists', { method: 'POST', headers: this.headers(token), body: JSON.stringify(body) });
-      if (!r.ok) throw new Error(`GitHub ${r.status}: ${r.statusText}`);
-      id = (await r.json()).id;
+      const r = await this.request('POST', 'https://api.github.com/gists', token, body, 'create a gist');
+      const created = await r.json().catch(() => null);
+      id = created && created.id;
+      if (!id) throw new Error('GitHub accepted the new gist but returned no ID. Open github.com/gists, press FIND EXISTING, and pick the backup there.');
     }
 
-    // Verify: read back and parse to catch any GitHub-side truncation
+    // Verify by reading back, but report the real reason: a token that cannot
+    // read the gist is a permission problem, not a corrupted backup.
+    let json = null;
     try {
-      const verify = await fetch(`https://api.github.com/gists/${id}`, { headers: this.headers(token) });
-      const j = await verify.json();
-      const file = j.files?.[this.FILENAME];
-      if (!file) throw new Error('no content found');
-      // GitHub truncates files >1MB in the API response — fetch raw_url for the full content
-      let raw = file.content;
-      if (file.truncated && file.raw_url) {
-        const rawResp = await fetch(file.raw_url);
-        if (rawResp.ok) raw = await rawResp.text();
-      }
-      JSON.parse(raw); // throws only if genuinely truncated
-    } catch(e) {
-      throw new Error(`Push verification failed: ${e.message}. Your gist may be corrupted — try pushing again.`);
+      const verify = await this.request('GET', `https://api.github.com/gists/${id}`, token, undefined, 'read the gist');
+      json = await verify.json().catch(() => null);
+    } catch (e) {
+      throw new Error(`The backup was pushed, but reading it back failed: ${e.message}`);
     }
-    return id;
+    let raw = null;
+    try { raw = json ? await this.fileText(json, this.FILENAME) : null; }
+    catch (e) { throw new Error(`The backup was pushed, but the copy on GitHub could not be read: ${e.message}`); }
+    if (raw == null) throw new Error(`The backup was pushed, but GitHub returned no ${this.FILENAME} for it. Open the gist on github.com to check it.`);
+    try {
+      const back = JSON.parse(raw);
+      if (!Array.isArray(back.characters)) throw new Error('no characters list');
+    } catch (e) {
+      throw new Error(`Push verification failed: the copy on GitHub is not readable JSON (${e.message}). The gist was written — open it on github.com before pushing again.`);
+    }
+    return { id, keys: payload.secretsCount || 0 };
   },
   async pull(token, gistId) {
-    const r = await fetch(`https://api.github.com/gists/${gistId}`, { headers: this.headers(token) });
-    if (!r.ok) throw new Error(`GitHub ${r.status}: ${r.statusText}`);
-    const j = await r.json();
-    const raw = j.files?.[this.FILENAME]?.content;
-    if (!raw) throw new Error('No Inkling data found in this gist');
-
-    // GitHub truncates very large gist files in the standard response — fetch raw_url when truncated
-    let actualContent = raw;
-    if (j.files[this.FILENAME].truncated && j.files[this.FILENAME].raw_url) {
-      const rawResp = await fetch(j.files[this.FILENAME].raw_url);
-      if (rawResp.ok) actualContent = await rawResp.text();
-    }
+    const r = await this.request('GET', `https://api.github.com/gists/${gistId}`, token, undefined, 'read the gist');
+    const j = await r.json().catch(() => null);
+    const raw = j ? await this.fileText(j, this.FILENAME) : null;
+    if (raw == null) throw new Error(`No ${this.FILENAME} in this gist — is it an Inkling backup?`);
 
     try {
-      return JSON.parse(actualContent);
+      return JSON.parse(raw);
     } catch(e) {
-      throw new Error(`This gist is corrupted (${e.message}). Try editing it manually on gist.github.com or push a fresh backup from another browser.`);
+      throw new Error(`This gist's backup could not be read as JSON (${e.message}). It was probably cut off — push a fresh backup from a device that has all your data.`);
     }
   },
   async listGists(token) {
-    const r = await fetch('https://api.github.com/gists?per_page=30', { headers: this.headers(token) });
-    if (!r.ok) throw new Error(`GitHub ${r.status}: ${r.statusText}`);
-    return (await r.json()).filter(g => g.files?.[this.FILENAME]);
+    const r = await this.request('GET', 'https://api.github.com/gists?per_page=30', token, undefined, 'list gists');
+    const list = await r.json().catch(() => null);
+    if (!Array.isArray(list)) throw new Error('GitHub returned an unexpected answer to the gist list — try again.');
+    return list.filter(g => g.files && g.files[this.FILENAME]);
   },
 };
 
@@ -2971,8 +3173,10 @@ const RailwaySync = {
   },
 
   async push(baseUrl, token, expectedRevision = null) {
-    await __loadAllChats();
-    const payload = GistSync.buildPayload();
+    // sealedPayload, not buildPayload: the encrypted key block rides inside
+    // the backup here too, so a second device gets the search and image-host
+    // keys without either one being retyped.
+    const payload = await GistSync.sealedPayload();
     let data = payload;
     if (SyncCrypto.enabled()) {
       const meta = SyncCrypto.meta();
@@ -3111,8 +3315,11 @@ const SyncCrypto = {
     const key = await deriveSyncKey(newPassphrase, salt, iterations);
     const fingerprint = await syncKeyFingerprint(key);
     if (push) {
-      await __loadAllChats();
-      const envelope = await encryptSyncPayload(GistSync.buildPayload(), key, salt, iterations);
+      // Re-key the key block along with the payload, or the new passphrase
+      // would be the only one that opens the backup while the keys inside were
+      // sealed with the old salt.
+      const sealed = await GistSync.sealedPayload(key, salt, iterations);
+      const envelope = await encryptSyncPayload(sealed, key, salt, iterations);
       await push(envelope);
     }
     localStorage.setItem(SYNC_CRYPTO_META_KEY, JSON.stringify({

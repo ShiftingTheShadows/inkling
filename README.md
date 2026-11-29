@@ -107,9 +107,10 @@ Deployed on [Vercel](https://vercel.com). `vercel.json` points the build command
 
 Characters, chats, and settings are stored client-side in IndexedDB; nothing leaves
 your device unless you configure a sync provider (Gist or Railway) or generate content
-through your chosen AI provider. API keys and any custom jailbreak/system prompt are
-explicitly excluded from both sync payloads and are never bundled into the exported
-backup JSON's public fields, they stay local only.
+through your chosen AI provider. A plaintext API key is never written into a sync
+payload: the search and image-host keys (optionally the provider keys too) travel as
+an AES-GCM envelope keyed by your sync passphrase, so a gist holds only ciphertext.
+Your custom jailbreak/system prompt and the exported backup JSON keep no keys at all.
 
 ## Credits
 
