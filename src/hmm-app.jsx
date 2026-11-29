@@ -1,8 +1,8 @@
 // hmm-app.jsx — Root App
-const { useState, useEffect, useCallback } = React;
+const { useState, useEffect, useCallback, useRef } = React;
 const { AppCtx, S, genId, GistSync, RailwaySync, SyncCrypto, CHANGELOG, providerProfile } = window;
 const { Sidebar, WelcomeScreen, ChatView, FoldersPage, McpSetupModal, LocalModelsModal } = window;
-const { ToastStack, CommandPalette, SettingsModal, CharEditorModal, GroupEditorModal, ImportModal, HistoryModal, PersonasModal, SyncModal, LorebookModal, ChangelogModal, ContextInspectorModal } = window;
+const { ToastStack, CommandPalette, SettingsModal, CharEditorModal, GroupEditorModal, ImportModal, HistoryModal, PersonasModal, SyncModal, LorebookModal, ChangelogModal, ContextInspectorModal, ShortcutSheetModal } = window;
 
 // Persistent warning when a storage write fails. A toast would vanish before
 // the user acts on it, and the whole point is that data may not be saved.
@@ -305,6 +305,11 @@ function App() {
     return () => { window.removeEventListener('hmm-railway-config-changed', start); stop(); };
   }, []);
 
+  // G12: the open chat publishes the actions the palette's `>` mode can run.
+  // A ref, not state: the chat refreshes it every render and nothing here has
+  // to re-render in response.
+  const chatActions = useRef([]);
+
   const openModal  = useCallback((type, data = null) => setModal({ type, data }), []);
   const closeModal = useCallback(() => setModal(null), []);
 
@@ -347,6 +352,14 @@ function App() {
       if (e.ctrlKey && e.key === ',') { e.preventDefault(); openModal('settings'); }
       if (e.ctrlKey && e.key === 'n') { e.preventDefault(); openModal('char-editor', null); }
       if (e.ctrlKey && e.key === 's') { e.preventDefault(); openModal('sync'); }
+      // G12: `?` lists every binding, but only where it is not being typed.
+      const typing = /^(input|textarea|select)$/i.test(e.target?.tagName || '') || e.target?.isContentEditable;
+      // Some layouts and synthetic drivers report Shift+/ as key "/" with shift.
+      if ((e.key === '?' || (e.shiftKey && e.key === '/')) && !typing && !e.ctrlKey && !e.metaKey && !e.altKey) {
+        e.preventDefault();
+        if (cmdOpen) setCmdOpen(false);
+        openModal('shortcuts');
+      }
       if (e.key === 'Escape') {
         setCmdOpen(false);
         // Modals with unsaved-work risk (char/group editor) register a guard
@@ -356,7 +369,7 @@ function App() {
     };
     window.addEventListener('keydown', fn);
     return () => window.removeEventListener('keydown', fn);
-  }, [openModal, closeModal]);
+  }, [openModal, closeModal, cmdOpen]);
 
   // Sidebar drag-resize
   const startResize = useCallback(e => {
@@ -408,6 +421,7 @@ function App() {
     settings, saveSettings,
     toasts, addToast,
     modal, openModal, closeModal,
+    chatActions,
     page, setPage,
     cmdOpen, setCmdOpen,
     jumpTo, setJumpTo,
@@ -502,7 +516,7 @@ function App() {
               <span style={{ color: 'var(--accent)' }}>{currentChar.name}</span>
             </>
           )}
-          <span className="statusbar-right">Ctrl+K → palette · Ctrl+F → search · Ctrl+, → settings</span>
+          <span className="statusbar-right">Ctrl+K → palette · ? → shortcuts · Ctrl+F → search · Ctrl+, → settings</span>
         </div>
       </div>
 
@@ -521,6 +535,7 @@ function App() {
       {modal?.type === 'mcp-setup'   && <McpSetupModal onClose={closeModal} />}
       {modal?.type === 'local-models' && <LocalModelsModal onClose={closeModal} />}
       {modal?.type === 'context'   && <ContextInspectorModal data={modal.data} onClose={closeModal} />}
+      {modal?.type === 'shortcuts' && <ShortcutSheetModal onClose={closeModal} />}
       {modal?.type === 'history' && currentChar && (
         <HistoryModal char={currentChar} onRestore={restoreHistory} onClose={closeModal} />
       )}

@@ -96,7 +96,7 @@ const msg = 'She sets the lantern down and says “You kept the fire going.” H
   ok('proposals sit outside the chat scroller', /assist-review-strip/.test(modals) && /\.assist-review-strip \{/.test(css));
   ok('applying one field removes just that proposal', /resolveEdits\(index, \[field\]\)/.test(modals));
   ok('dismissing a proposal is possible', /resolveEdits\(i\)/.test(modals));
-  ok('the diff component is shared', /AssistDiffView \} = window/.test(modals) && /AssistDiffView \}\);/.test(chat));
+  ok('the diff component is shared', /\{ ?[^}]*AssistDiffView[^}]*\} = window/.test(modals) && /AssistDiffView \}\);/.test(chat));
   ok('the new affordances are styled', /\.assist-sel-btn \{/.test(css) && /\.assist-edit-block \{/.test(css) && /\.assist-target \{/.test(css));
 }
 

@@ -1889,6 +1889,28 @@ const LENGTH_HINTS = {
     }
   };
 
+  // G12: the palette's `>` mode runs these instead of opening a dialog. The ref
+  // is refreshed every render, so a command never works from a stale list of
+  // messages — nothing here re-renders, so there is no update loop.
+  useEffect(() => {
+    if (!ctx.chatActions) return;
+    ctx.chatActions.current = [
+      { label: 'Summarize Context', sub: `${messages.length} messages · fold the oldest into one summary`, run: () => summarizeContext() },
+      ...(undoableSummary ? [{ label: 'Undo Summary', sub: `put back ${undoableSummary} message${undoableSummary === 1 ? '' : 's'}`, run: undoSummary }] : []),
+      { label: 'New Chat', sub: 'Archive this session and greet afresh', run: newChat },
+      { label: 'Context Inspector', sub: 'What the next send contains and what it costs', run: openContextInspector },
+      { label: 'Export Chat', sub: 'Download this conversation as Markdown', run: () => exportChat('md') },
+      ...(char.isGroup ? [] : [
+        { label: 'Distill Chat Into Card', sub: 'Pull the played scene into the character card', run: runDistill },
+        { label: 'Check Character Voice', sub: 'Audit the replies for drift from the card', run: runVoiceCheck },
+      ]),
+      { label: 'Chapters & Story So Far', sub: 'Chapter breaks and a recap of what has happened', run: () => setChaptersOpen(true) },
+      { label: 'Scene Map', sub: 'Jump to any beat in the conversation', run: () => setSceneMapOpen(true) },
+      { label: 'Facts & Continuity', sub: `${facts.length} fact${facts.length === 1 ? '' : 's'} kept in every prompt`, run: () => setFactsOpen(true) },
+      { label: 'Present Mode', sub: 'Full-screen transcript with no chrome', run: () => setPresent(true) },
+    ];
+  });
+
   const iconBtn = (title, active, danger, onClick, icon) => (
     <button key={title} className={`btn-icon${active ? ' active' : ''}${danger ? ' danger' : ''}`} onClick={onClick} title={title}>{icon}</button>
   );

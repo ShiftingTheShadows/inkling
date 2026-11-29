@@ -1119,6 +1119,18 @@ body.ui-modern .context-bar { height: 3px; background: transparent; }
 body.ui-modern .ctx-inspect-stat { border-radius: 10px; border-color: var(--ui-line); }
 body.ui-modern .ctx-inspect-note { border-radius: 8px; }
 body.ui-modern .ctx-inspect-system { border-radius: 10px; border-color: var(--ui-line); }
+
+/* G12 — the shortcut sheet */
+.shortcut-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 18px 26px; }
+.shortcut-title { font-size: 9px; letter-spacing: 0.12em; color: var(--accent2); margin-bottom: 8px; }
+.shortcut-row { display: flex; align-items: baseline; gap: 10px; padding: 4px 0; border-bottom: 1px solid var(--border); }
+.shortcut-row:last-child { border-bottom: none; }
+.shortcut-keys { display: flex; align-items: center; gap: 3px; flex-shrink: 0; min-width: 84px; }
+.shortcut-key { padding: 1px 6px; background: var(--surface3); border: 1px solid var(--border3); font-family: var(--font); font-size: 9.5px; color: var(--text2); line-height: 1.5; }
+.shortcut-what { font-size: 11.5px; color: var(--text2); line-height: 1.45; }
+.shortcut-note { margin-top: 18px; padding: 8px 10px; border-left: 2px solid var(--border3); font-size: 11px; color: var(--text3); }
+body.ui-modern .shortcut-key { border-radius: 5px; border-color: transparent; }
+body.ui-modern .shortcut-note { border-radius: 8px; border-left-color: var(--ui-line); }
 body.ui-modern .context-fill { border-radius: 999px; background: linear-gradient(90deg, var(--accent3), var(--accent)); }
 body.ui-modern .hdr-menu { border-radius: 12px; padding: 6px; border-color: color-mix(in oklab, var(--border3) 65%, transparent); }
 body.ui-modern .hdr-menu-item { border-radius: 8px; }

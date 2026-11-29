@@ -66,7 +66,7 @@ eq('missing input is tolerated', contextInspector().messageCount, 0);
 
   ok('the inspector is built from the real system prompt', /groupSystem\(members\?\.\[0\] \|\| char, messages\)[\s\S]{0,80}buildSystemPrompt\(char, settings, messages\)/.test(chat));
   ok('it is opened with the measured info', /ctx\.openModal\('context', \{[\s\S]{0,220}contextInspector\(\{ system, messages, contextLength: modelContextLength\(settings\) \}\)/.test(chat));
-  ok('the modal exists and is registered', /function ContextInspectorModal/.test(modals) && /, ContextInspectorModal \}\);/.test(modals));
+  ok('the modal exists and is registered', /function ContextInspectorModal/.test(modals) && /Object\.assign\(window, \{[^}]*ContextInspectorModal/.test(modals));
   ok('the app renders it', /modal\?\.type === 'context'[\s\S]{0,80}<ContextInspectorModal/.test(app) && /^const \{.*ContextInspectorModal.*\} = window;/m.test(app));
   ok('the built prompt is shown, not summarised', /<pre className="ctx-inspect-system">\{info\.system/.test(modals));
   ok('the card states whether the number is measured or estimated', /ctx-inspect-note/.test(modals) && /info\.reported \? '✓ ' : '≈ '/.test(modals));

@@ -4,7 +4,7 @@ const { AppCtx, S, genId, charBg, charFg, GistSync, RailwaySync, SyncCrypto, nor
   validateTextboxFont, isMonospaceMetrics, applyTextboxFont, textboxFontMetrics, TEXTBOX_FONT_MAX_BYTES,
   callAI, compressImage, uploadImage, CHANGELOG, testProvider,
   assistFeedbackAdd, assistFeedbackBlock, classifyAIError, auditCardPrompt, normalizeAuditFindings,
-  partialJsonFields, utilitySettings, AssistDiffView } = window;
+  partialJsonFields, utilitySettings, AssistDiffView, shortcutGroups, paletteMatches } = window;
 // ASSIST-EDITS region: the tolerant edit-block reader and the greeting merge.
 const { parseAssistEdits, stripAssistEditStream, mergeGreetings, dedupeGreetings, ASSIST_EDIT_LABELS } = window;
 // AI-TRACE region: reasoning deltas and search activity, read the same way for
@@ -240,14 +240,19 @@ function CommandPalette() {
     })),
   ];
 
+  // G12: `>` turns the palette into a launcher for the open chat's actions, so
+  // ">summarize" runs the summarizer instead of opening a dialog about it.
+  const runMode = query.trim().startsWith('>');
   const q = query.toLowerCase();
+  const typed = runMode ? query.trim().slice(1).trim().toLowerCase() : q;
+  const chatCmds = ((ctx.chatActions && ctx.chatActions.current) || []).map(c => ({ ...c, action: c.run, isRun: true }));
   // B12: full-text across every chat and every lorebook entry, not just the
   // names in the command list. Capped so typing stays responsive. F42: chat
   // bodies are lazy now, so the chat half waits for the one-time full load
   // (S.loadAllChats) before scanning; the scripts half is synchronous.
   const [deepResults, setDeepResults] = useState([]);
   useEffect(() => {
-    if (q.length < 2) { setDeepResults([]); return; }
+    if (runMode || q.length < 2) { setDeepResults([]); return; }
     let alive = true;
     S.loadAllChats().then(() => {
       if (!alive) return;
@@ -285,16 +290,29 @@ function CommandPalette() {
     }).catch(() => { if (alive) setDeepResults([]); });
     return () => { alive = false; };
   }, [q, ctx.chars]);
-  const filtered = q ? [...deepResults, ...actions.filter(a => a.label.toLowerCase().includes(q) || a.sub.toLowerCase().includes(q))] : actions;
+  const filtered = runMode
+    ? paletteMatches(typed, chatCmds)
+    : q
+      ? [...deepResults, ...actions.filter(a => a.label.toLowerCase().includes(q) || a.sub.toLowerCase().includes(q)), ...paletteMatches(q, chatCmds)]
+      : actions;
 
   useEffect(() => setSel(0), [query]);
 
-  const run = i => { if (filtered[i]) filtered[i].action(); };
+  // A run command takes over the screen (a panel, a new chat), so the palette
+  // gets out of its way first.
+  const run = i => {
+    const it = filtered[i];
+    if (!it) return;
+    if (it.isRun) ctx.setCmdOpen(false);
+    (it.action || it.run)?.();
+  };
 
   const onKey = e => {
     if (e.key === 'ArrowDown') { e.preventDefault(); setSel(s => Math.min(s + 1, filtered.length - 1)); }
     if (e.key === 'ArrowUp')   { e.preventDefault(); setSel(s => Math.max(s - 1, 0)); }
-    if (e.key === 'Enter')     run(sel);
+    // Without this, Enter's default activation fires a click on whatever button
+    // the next screen puts first — a modal that just opened would close itself.
+    if (e.key === 'Enter')     { e.preventDefault(); run(sel); }
     if (e.key === 'Escape')    ctx.setCmdOpen(false);
   };
 
@@ -302,9 +320,9 @@ function CommandPalette() {
   return (
     <div className="cmd-overlay" onClick={e => e.target === e.currentTarget && ctx.setCmdOpen(false)}>
       <div className="cmd-palette">
-        <input ref={inputRef} className="cmd-input" placeholder="Search characters, commands, messages, lorebook..." value={query} onChange={e => setQuery(e.target.value)} onKeyDown={onKey} />
+        <input ref={inputRef} className="cmd-input" placeholder="Search characters, commands, messages, lorebook...  ( > to run a chat action )" value={query} onChange={e => setQuery(e.target.value)} onKeyDown={onKey} />
         <div className="cmd-results">
-          {filtered.length === 0 && <div style={{ padding: '14px 16px', fontSize: 11, color: 'var(--text3)' }}>No results</div>}
+          {filtered.length === 0 && <div style={{ padding: '14px 16px', fontSize: 11, color: 'var(--text3)' }}>{runMode ? 'No chat action matches — try >summarize, >new chat, >export' : 'No results'}</div>}
           {filtered.map((item, i) => (
             <div key={i} className={`cmd-result${sel === i ? ' sel' : ''}`} onClick={() => run(i)} onMouseEnter={() => setSel(i)}>
               <div className="cmd-icon" style={item.isChar ? { background: item.charBg, color: item.charFg, fontSize: 10 } : {}}>
@@ -315,10 +333,11 @@ function CommandPalette() {
                 {item.sub && <div className="cmd-sub" style={{ whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{item.sub}</div>}
               </div>
               {item.isChar && <span style={{ fontSize: 9, color: 'var(--text3)', letterSpacing: '0.1em', flexShrink: 0 }}>CHARACTER</span>}
+              {item.isRun && <span style={{ fontSize: 9, color: 'var(--accent2)', letterSpacing: '0.1em', flexShrink: 0 }}>RUN</span>}
             </div>
           ))}
         </div>
-        <div className="cmd-footer"><span>↑↓ navigate</span><span>↵ select</span><span>ESC dismiss</span></div>
+        <div className="cmd-footer"><span>↑↓ navigate</span><span>↵ select</span><span>&gt; chat actions</span><span>ESC dismiss</span></div>
       </div>
     </div>
   );
@@ -4615,4 +4634,43 @@ function ContextInspectorModal({ data = {}, onClose }) {
   );
 }
 
-Object.assign(window, { ToastStack, CommandPalette, SettingsModal, CharEditorModal, GroupEditorModal, ImportModal, HistoryModal, PersonasModal, SyncModal, LorebookModal, ChangelogModal, ContextInspectorModal });
+// G12: `?` lists every binding, grouped by where it works, from the same table
+// the palette's action list is built beside.
+function ShortcutSheetModal({ onClose }) {
+  const ctx = useContext(AppCtx);
+  const groups = shortcutGroups();
+  return (
+    <div className="modal-overlay" onClick={e => e.target === e.currentTarget && onClose()}>
+      <div className="modal modal-lg" role="dialog" aria-label="Keyboard shortcuts">
+        <div className="modal-header">
+          <span className="modal-title">KEYBOARD SHORTCUTS</span>
+          <button className="modal-close" onClick={onClose}>×</button>
+        </div>
+        <div className="modal-body">
+          <div className="shortcut-grid">
+            {groups.map(g => (
+              <div className="shortcut-group" key={g.title}>
+                <div className="shortcut-title">{g.title}</div>
+                {g.items.map(it => (
+                  <div className="shortcut-row" key={it.keys.join('+') + it.what}>
+                    <span className="shortcut-keys">
+                      {it.keys.map(k => <kbd key={k} className="shortcut-key">{k}</kbd>)}
+                    </span>
+                    <span className="shortcut-what">{it.what}</span>
+                  </div>
+                ))}
+              </div>
+            ))}
+          </div>
+          <div className="shortcut-note">Bindings are Ctrl-based. Enter-to-send follows the Send-on-Enter setting in Settings → Chat.</div>
+        </div>
+        <div className="modal-footer">
+          <button className="btn-secondary" onClick={() => { onClose(); ctx.setCmdOpen(true); }}>OPEN PALETTE</button>
+          <button className="btn-primary" onClick={onClose}>CLOSE</button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+Object.assign(window, { ToastStack, CommandPalette, SettingsModal, CharEditorModal, GroupEditorModal, ImportModal, HistoryModal, PersonasModal, SyncModal, LorebookModal, ChangelogModal, ContextInspectorModal, ShortcutSheetModal });

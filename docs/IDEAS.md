@@ -9,7 +9,8 @@ Effort tags: **S** ≈ under an hour, **M** ≈ an afternoon, **L** ≈ a day or
 > **Status:** D24, D27, A3, F35, D25, A4, A1, A2, A5, A6, A7, B9, B10, B11, B12,
 > A8, B13, B14, B15, B16, B17, B18, C19, C20, C21, C22, C23, D26, D28, D29, D30, E31, E32, E33, E34,
 > F36, F37, F38, F39, F40, F41, F42, F43 and F44 are implemented; batch G below is the
-> follow-up pass, where G1–G9 and G16–G19 are implemented and G8, G10–G15 are open — see
+> follow-up pass, where G1–G9, G12 and G16–G19 are implemented and G8, G10, G11 and G13–G15
+> are open — see
 > [plans/2026-11-17-data-safety-three.md](superpowers/plans/2026-11-17-data-safety-three.md).
 > D29's three product decisions were answered before it was built; the chosen paths are
 > recorded in its entry, so they are not open questions.
@@ -359,8 +360,25 @@ user had typed.
 - **G11.** **Virtualized transcript.** Every message renders today; a thousand-message chat
   pays full DOM cost on each keystroke. Window the list, keep search highlight and
   scroll-to-message intact. *(L)*
-- **G12.** **Shortcut sheet and action palette.** `?` lists every binding, and the palette
-  gains an action mode so typing "summarize" runs it. *(M)*
+- **G12 — done.** **Shortcut sheet and action palette.** `?` (outside a text field) opens a
+  sheet of every binding, grouped by where it applies: ANYWHERE (palette, this sheet, settings,
+  new character, sync, Esc), IN A CHAT (search, assist toggle, accept, send, newline), IN THE
+  COMPOSER (the `/write`, `/enhance`, `/continue`, `/imp` + Tab modes), EDITING A MESSAGE and
+  the palette's own keys. The table lives in `shortcutGroups()` so the sheet cannot drift from
+  the handlers, and the footer goes straight to the palette. The palette gained an action mode:
+  a query that starts with `>` matches the open chat's published commands instead of searching
+  characters and messages, so `>summarize`, `>new chat`, `>export`, `>present`, `>facts`,
+  `>chapters`, `>scene`, `>voice`, `>distill` and `>inspector` **run** against the live
+  conversation — the same functions the header menu calls, with the current messages, because
+  ChatView republishes them into `ctx.chatActions` (a ref, so nothing re-renders in a loop) on
+  every render; group chats are not offered the character-only pair. Run hits carry a `RUN`
+  badge, the palette closes before acting, and Enter now calls `preventDefault` — without it the
+  Enter's default activation clicked the `×` of the card that had just opened, which is why a
+  run command appeared to do nothing. Pinned by `test/shortcuts.test.js` (34 assertions: the
+  table, the matcher, the registry, `>` mode, the close, the preventDefault) and checked in the
+  preview: `?` listed 5 groups and 20 rows, `>inspector` opened CONTEXT INSPECTOR — ARIA and it
+  stayed open, `>facts` opened CHAT FACTS, Enter on “sync” still opened SYNC, and typing `?`
+  into the composer typed a question mark instead of opening the sheet. *(M)*
 - **G13.** **Settings search.** A keyword filter over the sections as Settings keeps
   growing. *(M)*
 - **G14.** **Mobile layout pass.** `100dvh`, safe-area insets, composer above the keyboard,
@@ -434,10 +452,9 @@ user had typed.
 Everything marked done above is shipped; this list is only the open items, in the order they
 should be tackled.
 
-1. **G12** — shortcut sheet and action palette (M)
-2. **G8** — per-character assist style (S)
-3. **G13** — settings search (M)
-4. **G14** — mobile layout pass (M)
-5. **G15** — avatar crop and fallback (S)
-6. **G10** — field-scoped character generation (M)
-7. **G11** — virtualized transcript (L)
+1. **G8** — per-character assist style (S)
+2. **G13** — settings search (M)
+3. **G14** — mobile layout pass (M)
+4. **G15** — avatar crop and fallback (S)
+5. **G10** — field-scoped character generation (M)
+6. **G11** — virtualized transcript (L)

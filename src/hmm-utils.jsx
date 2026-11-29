@@ -698,6 +698,7 @@ const CHANGELOG = [
     version: '2026-11-29',
     date: 'Nov 29, 2026',
     items: [
+      'New: `?` opens a shortcut sheet listing every binding by context (anywhere, in a chat, in the composer, editing a message, in the palette). The command palette also runs actions now: start the query with > and type what you want to do — >summarize, >new chat, >export, >present — and it runs against the open chat instead of opening a dialog about it.',
       'New: a context inspector shows what the next message will actually send — the built system prompt in full (copyable), the message count, the estimated input tokens and the share of the window they take — from the context bar, or from More actions. It says plainly whether the figure is provider-reported or estimated, states so when no reply has reported usage yet, and puts SUMMARIZE CONTEXT one button away when there is something worth folding.',
       'New: the newest reply can be retold without losing it. Open the vary menu on a reply for REWRITE, PUNCH UP, SHORTER, LONGER or NARRATE, read the change as a word diff in the assist sidebar, and ADD VARIATION to keep it — the original stays on the swipe arrows, so ‹ 1/2 › takes you back. A variation retells the same beats and dialogue and never invents new events.',
       'Fixed: a failed AI assist no longer pretends to be a suggestion. A refused key, a rate limit, a missing model and an unreachable endpoint each name themselves and say what to do about it, with RETRY for the two kinds that a second attempt can fix — it re-sends the request exactly as it failed — and a shortcut into Settings for a key or model problem. The same honesty now covers the message rewrite, the character assistant, field distillation, the voice check, the story recap, card audits, character generation and the summarizer: an error paragraph can no longer land in a field, a diff or a summary as if the model had written it. An ordinary chat reply still keeps its error bubble.',
@@ -2368,6 +2369,69 @@ async function callAI(messages, char, settings, onChunk, opts = {}) {
 // text and can fall back to the window.claude shim, which would make a bad key
 // look like a working one. This sends its own one-token request and reports
 // the status verbatim.
+/* SHORTCUTS-START */
+// G12: every binding in one place, so `?` can list them without the sheet and
+// the handlers drifting apart. `keys` are the exact chords the handlers check;
+// `what` says what happens, not what the key is called.
+function shortcutGroups() {
+  return [
+    {
+      title: 'ANYWHERE',
+      items: [
+        { keys: ['Ctrl', 'K'], what: 'Command palette — characters, commands, messages, lorebook' },
+        { keys: ['?'], what: 'This shortcut sheet' },
+        { keys: ['Ctrl', ','], what: 'Settings — API key, model, jailbreak' },
+        { keys: ['Ctrl', 'N'], what: 'New character' },
+        { keys: ['Ctrl', 'S'], what: 'Sync to Gist or Railway' },
+        { keys: ['Esc'], what: 'Close the top panel, dialog or palette' },
+      ],
+    },
+    {
+      title: 'IN A CHAT',
+      items: [
+        { keys: ['Ctrl', 'F'], what: 'Search this conversation' },
+        { keys: ['Ctrl', '.'], what: 'Toggle the AI assist sidebar' },
+        { keys: ['Ctrl', 'Enter'], what: 'Accept the assist suggestion (while one is showing)' },
+        { keys: ['Enter'], what: 'Send the message (when Send-on-Enter is on)' },
+        { keys: ['Shift', 'Enter'], what: 'New line instead of sending' },
+      ],
+    },
+    {
+      title: 'IN THE COMPOSER',
+      items: [
+        { keys: ['/write', 'Tab'], what: 'Assist: write your next line' },
+        { keys: ['/enhance', 'Tab'], what: 'Assist: rewrite the draft' },
+        { keys: ['/continue', 'Tab'], what: 'Assist: carry on the last reply' },
+        { keys: ['/imp', 'Tab'], what: 'Assist: answer as your persona' },
+      ],
+    },
+    {
+      title: 'EDITING A MESSAGE',
+      items: [
+        { keys: ['Ctrl', 'Enter'], what: 'Save the edit' },
+        { keys: ['Esc'], what: 'Cancel the edit' },
+      ],
+    },
+    {
+      title: 'COMMAND PALETTE',
+      items: [
+        { keys: ['>'], what: 'Start the query with > to run a chat action — >summarize, >new chat' },
+        { keys: ['↑', '↓'], what: 'Move the selection' },
+        { keys: ['Enter'], what: 'Open or run the selected item' },
+      ],
+    },
+  ];
+}
+
+// G12: what a `>` query is matched against — the command label and its
+// description, lowercased, so ">summarize" and ">fold" both find the summarizer.
+function paletteMatches(query, items) {
+  const q = String(query || '').trim().toLowerCase();
+  if (!q) return (items || []).slice();
+  return (items || []).filter(it => `${it.label || ''} ${it.sub || ''}`.toLowerCase().includes(q));
+}
+/* SHORTCUTS-END */
+
 /* MISC-EXPORTS-START */
 const __esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
@@ -4746,6 +4810,7 @@ Object.assign(window, {
   summarizeMessages, GistSync, RailwaySync, testProvider, providerProfile, generationExtras,
   shouldAutoSummarize, utilitySettings,   assistReviewNext, assistReviewText, assistReviewCycle,
   msgVaryActions, msgVaryAction, msgVaryPrompt, msgVaryBranch,
+  shortcutGroups, paletteMatches,
   assistScopeFromDraft, assistScopeSplice, assistTonePresets, assistToneHint,
   assistDiff, assistDiffStats, assistCleanText, assistStreamText,
   summaryFold, summaryUndo, summaryUndoable, summaryUndoCount,
