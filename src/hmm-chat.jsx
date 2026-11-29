@@ -8,7 +8,7 @@ const { AppCtx, S, genId, estimateTokens, contextTokensFromMessages, modelContex
   groupContinueSpeaker,
   nextGroupSpeaker, parseDirectorChoice, normalizeGroupReplies, formatTime, renderMarkdown, renderChatMarkdown, charBg, charFg, callAI, buildSystemPrompt, summarizeMessages, compressImage, downloadCharJson, downloadCharPng, avatarPx, providerProfile, shouldAutoSummarize, utilitySettings, chatToMarkdown, chatToJson, chatToHtml,
   sceneBeats, distillChatPrompt, normalizeDistilledFields, auditDriftPrompt, normalizeDriftFindings,
-  fragmentPrompt, fragmentSplice, fragmentToneHint, classifyAIError,
+  fragmentPrompt, fragmentSplice, fragmentToneHint, classifyAIError, assistFailure, assistRetryRequest,
   buildChapters, storySoFarPrompt, normalizeStoryRecap,
   summaryFold, summaryUndo, summaryUndoCount,
   addFact, updateFact, deleteFact } = window;
@@ -140,7 +140,7 @@ function Message({ msg, char, settings, isStreaming, isLatest, grouped, onDelete
       const out = await callAI(
         [{ role: 'user', content: user }],
         { name: 'Assistant', description: '', personality: '', scenario: '', firstMessage: '', exampleDialogues: '', systemPrompt: '' },
-        utilitySettings({ ...settings, temperature: 0.85 }), null, { system },
+        utilitySettings({ ...settings, temperature: 0.85 }), null, { system, throwOnError: true },
       );
       const cleaned = String(out || '').trim().replace(/^```[a-z]*\n?|```$/gi, '').trim();
       if (!cleaned) throw new Error('The model came back empty.');
@@ -609,7 +609,7 @@ function ChatView() {
     const prompt = `${transcript || '(no lines yet)'}\n\n${mentionText ? `The user is addressing ${mentionText}. ` : ''}Who speaks next? Reply with one name.`;
     const fake = { name: 'Director', description: '', personality: '', scenario: '', firstMessage: '', exampleDialogues: '', systemPrompt: '' };
     try {
-      const out = await callAI([{ role: 'user', content: prompt }], fake, utilitySettings(aiSettings()), null, { system: sys });
+      const out = await callAI([{ role: 'user', content: prompt }], fake, utilitySettings(aiSettings()), null, { system: sys, throwOnError: true });
       const picked = parseDirectorChoice(out, members, { excludeId });
       if (picked) return picked;
     } catch (e) {
@@ -670,6 +670,7 @@ function ChatView() {
   const [assistMode, setAssistMode] = useState('write');
   const [assistLive, setAssistLive] = useState(null); // {text, base} while streaming
   const [assistReview, setAssistReview] = useState(null); // {mode,direction,length,original,variants,index}
+  const [assistError, setAssistError] = useState(null); // G9: the classified failure + the request to replay
   const [assistDir, setAssistDir] = useState('');
   const [assistLen, setAssistLen] = useState('medium');
   const [assistTone, setAssistTone] = useState('');
@@ -1395,7 +1396,13 @@ function ChatView() {
   }
 
   // ── AI assist helpers ──────────────────────────────────────────
-  const LENGTH_HINTS = {
+  // G9: what a failed assist says, in the sidebar, without decoding an HTTP code.
+const ASSIST_FAIL_LABELS = {
+  auth: 'KEY REFUSED', 'rate-limit': 'RATE LIMITED', model: 'NO SUCH MODEL',
+  network: 'NO ANSWER', format: 'UNUSABLE REPLY', unknown: 'FAILED',
+};
+
+const LENGTH_HINTS = {
     short:  'Keep it brief — 1-2 sentences, punchy.',
     medium: 'Medium length — 2-4 sentences.',
     long:   'Long and detailed — a full rich paragraph (5-8 sentences) with vivid sensory detail.',
@@ -1445,6 +1452,7 @@ function ChatView() {
     setAssistOpen(true);
     setAssistMode(mode);
     setAiAssisting(mode);
+    setAssistError(null);
     const ctl = new AbortController();
     assistAbort.current = ctl;
     assistBase.current = mode === 'enhance' && scope?.scoped ? scope.text : originalDraft;
@@ -1465,7 +1473,7 @@ function ChatView() {
         const sysMsg = `You are helping write the NEXT message from ${activePersona?.name||'You'} in a roleplay with ${char.name}.${activePersona?.description ? ` ${activePersona.name} is: ${activePersona.description}.` : ''} Write ONLY the message text — no quotes, no labels, no explanation. Make it natural and fitting the tone. ${lengthHint}${dirHint}${styleHint}`;
         const fakeChar = { name: activePersona?.name||'You', description: '', personality: '', scenario: '', firstMessage: '', exampleDialogues: '', systemPrompt: '' };
         const fakeMsgs = [{ role: 'user', content: `Conversation so far:\n${history}\n\nWrite ${activePersona?.name||'You'}'s next message.` }];
-        result = await callAI(fakeMsgs, fakeChar, settingsNow, onAssistChunk, { system: sysMsg, signal: ctl.signal });
+        result = await callAI(fakeMsgs, fakeChar, settingsNow, onAssistChunk, { system: sysMsg, signal: ctl.signal, throwOnError: true });
 
       } else if (mode === 'enhance') {
         const scoped = !!scope?.scoped;
@@ -1495,7 +1503,7 @@ function ChatView() {
         const fakeMsgs = [{ role: 'user', content: scoped
           ? `Recent context:\n${history}\n\n${label}: "${originalDraft.trim()}"\n\nRewrite only this fragment: "${draft}"`
           : `Recent context:\n${history}\n\n${label}: "${draft}"\n\nEnhance it.` }];
-        result = await callAI(fakeMsgs, fakeChar, settingsNow, onAssistChunk, { system: sysMsg, signal: ctl.signal });
+        result = await callAI(fakeMsgs, fakeChar, settingsNow, onAssistChunk, { system: sysMsg, signal: ctl.signal, throwOnError: true });
 
       } else if (mode === 'continue') {
         let lastIdx = -1;
@@ -1525,7 +1533,7 @@ function ChatView() {
           ? groupSystem(speaker, before) + `\n\n${continuation}`
           : buildSystemPrompt(char, settings) + `\n\n${continuation}`;
         const fakeChar = { ...speaker, systemPrompt: sysMsg };
-        result = await callAI(apiMsgs, fakeChar, settingsNow, onAssistChunk, { signal: ctl.signal });
+        result = await callAI(apiMsgs, fakeChar, settingsNow, onAssistChunk, { signal: ctl.signal, throwOnError: true });
         setMessages(prev => {
           const f = prev.map(m => {
             if (m.id !== lastAsst.id) return m;
@@ -1548,7 +1556,7 @@ function ChatView() {
         const sysMsg = `You are writing dialogue AS ${activePersona?.name||'You'}${activePersona?.description ? ` (${activePersona.description})` : ''} in a roleplay with ${char.name}. Write a natural, in-character response from ${activePersona?.name||'You'}'s perspective. ${lengthHint}${dirHint}${styleHint}\n\nReturn ONLY the message text.`;
         const fakeChar = { name: activePersona?.name||'You', description: '', personality: '', scenario: '', firstMessage: '', exampleDialogues: '', systemPrompt: '' };
         const fakeMsgs = [{ role: 'user', content: `Conversation:\n${history}\n\nWrite ${activePersona?.name||'You'}'s response.` }];
-        result = await callAI(fakeMsgs, fakeChar, settingsNow, onAssistChunk, { system: sysMsg, signal: ctl.signal });
+        result = await callAI(fakeMsgs, fakeChar, settingsNow, onAssistChunk, { system: sysMsg, signal: ctl.signal, throwOnError: true });
       }
 
       if (result) {
@@ -1564,8 +1572,14 @@ function ChatView() {
         if (ctl.signal.aborted) ctx.addToast(clean ? 'Stopped — kept what had arrived' : 'Assist stopped', 'info');
       }
     } catch(e) {
+      // G9: say which failure it was, and keep the request so RETRY can send
+      // exactly this again once the key, model or pause is sorted out.
       if (e.name === 'AbortError') ctx.addToast('Assist stopped', 'info');
-      else ctx.addToast(`Assist error: ${e.message}`, 'error');
+      else {
+        const failure = assistFailure(e, { mode, opts });
+        setAssistError(failure);
+        ctx.addToast(`Assist failed — ${failure.message}`, 'error');
+      }
     } finally {
       setAiAssisting(null);
       setAssistLive(null);
@@ -1573,6 +1587,11 @@ function ChatView() {
       assistAbort.current = null;
       if (assistRaf.current) { cancelAnimationFrame(assistRaf.current); assistRaf.current = 0; }
     }
+  };
+
+  const retryAssistFailure = () => {
+    const next = assistRetryRequest(assistError);
+    if (next) assist(next.mode, next.opts);
   };
 
   const acceptAssist = () => {
@@ -1677,7 +1696,7 @@ function ChatView() {
       const { system, user, fields } = distillChatPrompt({ char, persona: activePersona, messages });
       const out = await callAI([{ role: 'user', content: user }],
         { name: 'Distiller', description: '', personality: '', scenario: '', firstMessage: '', exampleDialogues: '', systemPrompt: '' },
-        utilitySettings({ ...settings, temperature: 0.7 }), null, { structured: true, system });
+        utilitySettings({ ...settings, temperature: 0.7 }), null, { structured: true, system, throwOnError: true });
       const txt = String(out || '').replace(/```(?:json)?/gi, '').trim();
       const a = txt.indexOf('{'), b = txt.lastIndexOf('}');
       const parsed = JSON.parse(a >= 0 && b > a ? txt.slice(a, b + 1) : txt);
@@ -1707,7 +1726,7 @@ function ChatView() {
       const { system, user } = auditDriftPrompt({ char, persona: activePersona, messages });
       const out = await callAI([{ role: 'user', content: user }],
         { name: 'Continuity', description: '', personality: '', scenario: '', firstMessage: '', exampleDialogues: '', systemPrompt: '' },
-        utilitySettings({ ...settings, temperature: 0.4 }), null, { structured: true, system });
+        utilitySettings({ ...settings, temperature: 0.4 }), null, { structured: true, system, throwOnError: true });
       setVoiceCheck({ busy: false, error: '', findings: normalizeDriftFindings(out) });
     } catch (e) {
       setVoiceCheck({ busy: false, error: classifyAIError(e).message, findings: [] });
@@ -1744,7 +1763,7 @@ function ChatView() {
       const { system, user } = storySoFarPrompt({ char, persona: activePersona, messages: list, scope, facts });
       const out = await callAI([{ role: 'user', content: user }],
         { name: 'Recap', description: '', personality: '', scenario: '', firstMessage: '', exampleDialogues: '', systemPrompt: '' },
-        utilitySettings({ ...settings, temperature: 0.5 }), null, { system });
+        utilitySettings({ ...settings, temperature: 0.5 }), null, { system, throwOnError: true });
       const text = normalizeStoryRecap(out);
       if (!text) throw new Error('The recap came back empty — try again.');
       setStory({ busy: false, error: '', text, scope });
@@ -2011,6 +2030,23 @@ function ChatView() {
                         Reading the scene…
                       </div>}
                 </>
+              ) : assistError ? (
+                <div className="assist-failure" role="status">
+                  <div className="assist-failure-head">
+                    <span className="assist-failure-kind">{ASSIST_FAIL_LABELS[assistError.kind] || 'FAILED'}</span>
+                    <span className="assist-failure-msg">{assistError.message}</span>
+                  </div>
+                  {assistError.hint && <div className="assist-failure-hint">{assistError.hint}</div>}
+                  <div className="assist-review-actions">
+                    {assistError.retryable && (
+                      <button className="btn-primary btn-sm" onClick={retryAssistFailure} disabled={!!aiAssisting || generating}>RETRY</button>
+                    )}
+                    {assistError.fixes && (
+                      <button className="btn-secondary btn-sm" onClick={() => ctx.openModal('settings')}>OPEN SETTINGS</button>
+                    )}
+                    <button className="btn-secondary btn-sm" onClick={() => setAssistError(null)}>DISMISS</button>
+                  </div>
+                </div>
               ) : assistReview ? (
                 <div className="assist-review">
                   <div className="assist-review-head">

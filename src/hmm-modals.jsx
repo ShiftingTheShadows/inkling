@@ -136,7 +136,7 @@ async function generateJSON({ system, userText, settings: chatSettings, validate
         genChar,
         { ...settings, temperature: attempt === 0 ? (settings._genTemp ?? 0.8) : 0.4 },
         onChunk || null,
-        { structured: true, system, search: !!settings.webSearch, signal, onThinking, onSearch, thinking: !!thinking },
+        { structured: true, system, search: !!settings.webSearch, signal, onThinking, onSearch, thinking: !!thinking, throwOnError: true },
       );
       lastResult = result;
       parsed = robustParseJSON(result);
@@ -1497,7 +1497,7 @@ function CharAIAssist({ form, setForm, onClose, chatMsgs = [], setChatMsgs = () 
           setChatMsgs(prev => { const n = [...prev]; n[n.length - 1] = { role: 'assistant', content: stripStreamingFence(partial) }; return n; });
         },
         {
-          system: chatSystem(), search: chatWeb, signal, thinking: true,
+          system: chatSystem(), search: chatWeb, signal, thinking: true, throwOnError: true,
           onThinking: (text, meta) => {
             if (meta?.unsupported) setThinkUnsupported(true);
             if (text) { thinkRef.current = text; setThink(text); }
@@ -1827,7 +1827,7 @@ EDIT RULES — this is an edit, not a rewrite:
       const out = await callAI([{ role: 'user', content: user }],
         { name: 'Auditor', description: '', personality: '', scenario: '', firstMessage: '', exampleDialogues: '', systemPrompt: '' },
         utilitySettings({ ...settingsNow, temperature: 0.3 }), null,
-        { structured: true, system, signal: abortRef.current?.signal });
+        { structured: true, system, signal: abortRef.current?.signal, throwOnError: true });
       setAudit({ busy: false, error: '', findings: normalizeAuditFindings(out) });
     } catch (e) {
       if (isAbort(e)) setAudit(a => ({ ...a, busy: false }));

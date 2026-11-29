@@ -140,6 +140,24 @@ const SPEECH = load('/* SPEECH-SPLIT-START */', '/* SPEECH-SPLIT-END */');
   eq('rate limits are retryable', classifyAIError({ status: 429 }).retryable, true);
   eq('unknown errors still produce a retry', classifyAIError(new Error('weird')).kind, 'unknown');
 
+  // G9: a failed assist keeps its classification and the exact request.
+  const { assistFailure, assistRetryRequest } = ERRORS;
+  const auth = assistFailure(new Error('401 unauthorized'), { mode: 'enhance', opts: { direction: 'darker', length: 'short', tone: 'plain' } });
+  eq('an assist auth failure keeps its kind', auth.kind, 'auth');
+  eq('it is not offered as a retry', auth.retryable, false);
+  ok('it points at the setting to fix', auth.fixes && /Providers/.test(auth.message));
+  eq('and does not repeat itself in a hint', auth.hint, '');
+  const rl = assistFailure({ status: 429 }, { mode: 'write', opts: { length: 'long' } });
+  eq('a rate limit is retryable', rl.retryable, true);
+  ok('a rate limit is not a settings problem', !rl.fixes && !/Providers/.test(rl.hint));
+  eq('the failure carries the mode that failed', rl.request.mode, 'write');
+  eq('and the options as they were sent', rl.request.opts, { length: 'long' });
+  eq('retry rebuilds that exact request', assistRetryRequest(rl), { mode: 'write', opts: { length: 'long', retry: true } });
+  eq('an abort has nothing to replay', assistRetryRequest(assistFailure({ name: 'AbortError' }, { mode: 'write' })), null);
+  eq('a failure without a request cannot be replayed', assistRetryRequest({ kind: 'network', request: {} }), null);
+  const net = assistFailure(new Error('Failed to fetch'), { mode: 'write' });
+  ok('a network failure still explains itself', net.kind === 'network' && net.retryable && !!net.hint);
+
   const { partialJsonFields } = PARTIAL;
   eq('a complete field is read', partialJsonFields('{"personality":"Warm."}'), { personality: 'Warm.' });
   const partial = partialJsonFields('{"personality":"Warm and quiet","scenario":"A bar');

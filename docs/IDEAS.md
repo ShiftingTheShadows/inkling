@@ -9,7 +9,8 @@ Effort tags: **S** ≈ under an hour, **M** ≈ an afternoon, **L** ≈ a day or
 > **Status:** D24, D27, A3, F35, D25, A4, A1, A2, A5, A6, A7, B9, B10, B11, B12,
 > A8, B13, B14, B15, B16, B17, B18, C19, C20, C21, C22, C23, D26, D28, D29, D30, E31, E32, E33, E34,
 > F36, F37, F38, F39, F40, F41, F42, F43 and F44 are implemented; batch G below is the
-> follow-up pass, where G1–G4 are implemented and G5–G15 are open — see
+> follow-up pass, where G1–G4 and G6–G9, G16–G19 are implemented and G5, G7, G8, G10–G15
+> are open — see
 > [plans/2026-11-17-data-safety-three.md](superpowers/plans/2026-11-17-data-safety-three.md).
 > D29's three product decisions were answered before it was built; the chosen paths are
 > recorded in its entry, so they are not open questions.
@@ -310,8 +311,25 @@ user had typed.
   provider did not report usage. *(M)*
 - **G8.** **Per-character assist style and remembered options.** `assistStyleGuidelines`
   is global; let a character override it and remember the last length/direction per chat. *(S)*
-- **G9.** **Assist failure honesty.** A missing key, a 401 and a rate limit all surface as
-  one generic toast with no retry; classify them and replay the exact request on Retry. *(S)*
+- **G9 — done.** **Assist failure honesty.** A failed assist used to be one
+  `Assist error: 401 …` toast whether the key was missing, refused or merely rate limited,
+  and there was no way to run the request again — worse, `callAI` turns a provider failure
+  into reply text for the transcript's error bubbles, so an assist could show the error
+  paragraph as the *suggestion*. The assist now classifies the failure (`assistFailure`) and
+  shows it in its own sidebar panel: a label (KEY REFUSED, RATE LIMITED, NO SUCH MODEL, NO
+  ANSWER, UNUSABLE REPLY), the sentence to act on, and where that is not already said, a
+  hint. **RETRY** appears for the retryable kinds and replays the stored request — same mode,
+  direction, length, tone and message target, marked as a retry — while a key or model
+  failure offers **OPEN SETTINGS** instead. `callAI` gained `opts.throwOnError`, which the
+  assist and every other utility call that already classifies errors now passes (message
+  rewrite, character assistant, distillation, voice check, story recap, card audit, character
+  generation, summarizer), so a failure throws into that handler rather than being written
+  into a field or a summary; a normal chat turn keeps its error bubble. Guarded by
+  `test/repo.test.js`, which finds every `callAI` call whose options carry a system prompt or
+  `structured: true` and fails if one stops asking for the failure, plus the classification
+  assertions in `test/chat-tools.test.js`. Verified in the preview with a mocked provider:
+  429 showed RATE LIMITED with RETRY, and RETRY against a working provider produced the
+  review diff; 401 showed KEY REFUSED with OPEN SETTINGS and no RETRY. *(S)*
 - **G10.** **Field-scoped character generation.** A sparkle per editor field that fills or
   regenerates only that field with the rest as context. *(M)*
 - **G11.** **Virtualized transcript.** Every message renders today; a thousand-message chat
@@ -392,13 +410,12 @@ user had typed.
 Everything marked done above is shipped; this list is only the open items, in the order they
 should be tackled.
 
-1. **G9** — assist failure honesty and retry (S)
-2. **G5** — per-message assist actions (M)
-3. **G7** — context inspector (M)
-4. **G12** — shortcut sheet and action palette (M)
-5. **G8** — per-character assist style (S)
-6. **G13** — settings search (M)
-7. **G14** — mobile layout pass (M)
-8. **G15** — avatar crop and fallback (S)
-9. **G10** — field-scoped character generation (M)
-10. **G11** — virtualized transcript (L)
+1. **G5** — per-message assist actions (M)
+2. **G7** — context inspector (M)
+3. **G12** — shortcut sheet and action palette (M)
+4. **G8** — per-character assist style (S)
+5. **G13** — settings search (M)
+6. **G14** — mobile layout pass (M)
+7. **G15** — avatar crop and fallback (S)
+8. **G10** — field-scoped character generation (M)
+9. **G11** — virtualized transcript (L)

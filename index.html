@@ -677,6 +677,14 @@ img.assist-ref-avatar { display: inline-block; }
 .assist-draft { font-size: 12px; line-height: 1.7; white-space: pre-wrap; word-break: break-word; color: var(--text2); border: 1px dashed var(--border2); padding: 9px 10px; }
 .assist-draft-label { display: block; font-size: 8px; letter-spacing: 0.12em; color: var(--text3); margin-bottom: 5px; }
 .assist-side-empty { font-size: 11px; line-height: 1.7; color: var(--text3); padding: 2px; }
+/* G9: a failure names itself and can be retried exactly as it was sent */
+.assist-failure { border: 1px solid oklch(0.7 0.16 25deg / 0.45); background: oklch(0.55 0.16 25deg / 0.1); padding: 9px 10px;
+  display: flex; flex-direction: column; gap: 6px; }
+.assist-failure-head { display: flex; flex-direction: column; gap: 3px; }
+.assist-failure-kind { font-size: 8.5px; font-weight: 700; letter-spacing: 0.12em; color: oklch(0.76 0.14 25deg); }
+.assist-failure-msg { font-size: 11.5px; line-height: 1.6; color: var(--text); }
+.assist-failure-hint { font-size: 10.5px; line-height: 1.6; color: var(--text2); }
+.assist-failure .assist-review-actions { margin-top: 0; }
 .assist-side .assist-review { margin: 0; padding: 0; border: none; background: transparent; }
 .assist-side-controls { flex-shrink: 0; border-top: 1px solid var(--border2); padding: 9px 10px 10px; display: flex; flex-direction: column; gap: 7px; background: var(--surface2); }
 .assist-ctl-row { display: flex; align-items: center; gap: 8px; }

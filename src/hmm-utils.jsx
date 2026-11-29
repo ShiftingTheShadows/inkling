@@ -698,6 +698,7 @@ const CHANGELOG = [
     version: '2026-11-29',
     date: 'Nov 29, 2026',
     items: [
+      'Fixed: a failed AI assist no longer pretends to be a suggestion. A refused key, a rate limit, a missing model and an unreachable endpoint each name themselves and say what to do about it, with RETRY for the two kinds that a second attempt can fix — it re-sends the request exactly as it failed — and a shortcut into Settings for a key or model problem. The same honesty now covers the message rewrite, the character assistant, field distillation, the voice check, the story recap, card audits, character generation and the summarizer: an error paragraph can no longer land in a field, a diff or a summary as if the model had written it. An ordinary chat reply still keeps its error bubble.',
       'Fixed: GitHub Gist sync tells you what actually went wrong. A 401 now says the token is invalid, expired or was revoked — including GitHub revoking one by itself when secret scanning finds it in a gist — a 403 separates a missing Gists permission from a rate limit, a 404 points at the gist ID and the account the token belongs to, and a backup that was written but could not be read back is no longer reported as “corrupted”. Files over GitHub\'s 1 MB API window are read through their raw copy, with a real explanation when that fails.',
       'New: your search and image-host API keys now travel with gist and Railway sync. They sit in an AES-GCM envelope keyed by your sync passphrase, so a gist only ever holds ciphertext and GitHub\'s secret scanning has nothing readable to report and revoke. Provider API keys stay behind unless you tick “Also sync provider API keys” in Sync; a device without the passphrase keeps its own keys and the restore says which keys it could not open.',
       'Changed: sync encryption is no longer buried in the Railway tab — the passphrase panel is on both tabs, shows how many keys the next backup carries, and the Gist tab says plainly which half of its backup is encrypted and which is not.',
@@ -1890,6 +1891,10 @@ async function callAI(messages, char, settings, onChunk, opts = {}) {
   // *asterisks*") that otherwise pollutes utility calls (assists, summarizer).
   // opts.structured additionally requests JSON output (response_format + token floor).
   const structured = !!opts.structured;
+  // G9: a chat turn may keep the failure in the transcript as an error bubble,
+  // but a utility call (assist, summary) must throw — an error paragraph placed
+  // in the suggestion slot reads as if the model had written it.
+  const throwOnError = !!opts.throwOnError;
   const system = opts.system != null ? opts.system : buildSystemPrompt(char, resolvedSettings, messages);
 
   // Web search runs for normal chat turns by default; utility calls that bring
@@ -2124,6 +2129,7 @@ async function callAI(messages, char, settings, onChunk, opts = {}) {
     } catch(e) {
       if (e.name === 'AbortError') { if (searchOn) emitSearch(false); if (onChunk) onChunk(shown, true, usage); return shown; }
       if (searchOn) emitSearch(false);
+      if (throwOnError) throw e;
       const providerName = resolvedSettings.provider === 'openrouter' ? 'OpenRouter' : resolvedSettings.provider === 'local' ? 'Local model' : 'Custom endpoint';
       result = `*${providerName} error: ${e.message}*\n\nCheck your endpoint URL, API key, and model ID in Settings.`;
     }
@@ -2269,12 +2275,14 @@ async function callAI(messages, char, settings, onChunk, opts = {}) {
         }
       } else if (resp.status !== 404) {
         const errTxt = await resp.text().catch(() => '');
+        if (throwOnError) throw Object.assign(new Error(`Anthropic error: ${resp.status} ${errTxt.slice(0, 200)}`), { status: resp.status });
         result = `*Anthropic error: ${resp.status} ${errTxt.slice(0, 200)}*\n\nCheck your API key and model in Settings.`;
       }
       // 404 → functions not deployed here; fall through to the shim below
     } catch (e) {
       if (e.name === 'AbortError') { if (searchOn) emitSearch(false); if (onChunk) onChunk('', true, usage); return ''; }
       console.error('Anthropic API error:', e);
+      if (throwOnError) throw e;
     }
   }
 
@@ -2295,6 +2303,7 @@ async function callAI(messages, char, settings, onChunk, opts = {}) {
   } catch (e) { console.error('AI error:', e); }
 
   if (!result) {
+    if (throwOnError) throw new Error('No API response — add your API key in Settings.');
     result = `*${char.name} looks at you quietly.*\n\nNo API response — add your Anthropic key in Settings to enable live AI.`;
   }
 
@@ -2579,7 +2588,7 @@ async function summarizeMessages(messages, char, settings) {
   const sysMsg = `Summarize this roleplay conversation excerpt into a compact 3-6 sentence narrative summary. Preserve key plot points, emotional beats, established facts, and character dynamics. Write in past tense, third person. Return ONLY the summary text.`;
   const fakeChar = { name: 'Summarizer', description: '', personality: '', scenario: '', firstMessage: '', exampleDialogues: '', systemPrompt: '' };
   // Clean system prompt — the summarizer must not inherit the roleplay scaffolding
-  const result = await callAI([{ role: 'user', content: text }], fakeChar, settings, null, { system: sysMsg });
+  const result = await callAI([{ role: 'user', content: text }], fakeChar, settings, null, { system: sysMsg, throwOnError: true });
   return result.trim();
 }
 
@@ -4570,6 +4579,38 @@ function classifyAIError(err) {
   }
   return { kind: 'unknown', message: raw || 'Something went wrong.', retryable: true };
 }
+
+// G9 — an assist used to fail with the same toast whether the key was missing,
+// refused or merely rate limited, and there was no way to run the request
+// again. Label the failure, say which thing to fix, and keep the request that
+// failed so RETRY replays it rather than guessing from the panel's controls.
+function assistFailure(err, request = {}) {
+  const c = classifyAIError(err);
+  // Only where the message leaves something unsaid: an auth or model failure
+  // already names Settings, and the button beside it goes there.
+  const hints = {
+    'rate-limit': 'Nothing is wrong with the request itself — the provider asked for a pause.',
+    network: 'A local endpoint has to be running; a hosted one has to be reachable from this device.',
+    format: 'The endpoint answered, but not with text that could be used.',
+  };
+  return {
+    kind: c.kind,
+    message: c.message,
+    hint: hints[c.kind] || '',
+    retryable: c.retryable,
+    // Only the two KINDs a setting can fix get a shortcut into Settings.
+    fixes: c.kind === 'auth' || c.kind === 'model',
+    request: { mode: request.mode || '', opts: { ...(request.opts || {}) } },
+  };
+}
+
+// The stored failure as the arguments `assist()` takes. An abort is not a
+// failure and has nothing to replay.
+function assistRetryRequest(failure) {
+  const mode = failure?.request?.mode;
+  if (!failure || failure.kind === 'abort' || !mode) return null;
+  return { mode, opts: { ...failure.request.opts, retry: true } };
+}
 /* AI-ERRORS-END */
 
 /* PARTIAL-JSON-START */
@@ -4624,7 +4665,7 @@ Object.assign(window, {
   assistFeedbackAdd, assistFeedbackBlock, AUDIT_FIELDS, auditCardPrompt, normalizeAuditFindings,
   auditDriftPrompt, normalizeDriftFindings, DISTILL_FIELDS, distillChatPrompt, normalizeDistilledFields,
   FRAGMENT_TONES, fragmentToneHint, fragmentPrompt, fragmentSplice,
-  sceneBeats, classifyAIError, partialJsonFields,
+  sceneBeats, classifyAIError, assistFailure, assistRetryRequest, partialJsonFields,
   CHAPTER_TURNS, buildChapters, chapterOfMessage, storySoFarPrompt, normalizeStoryRecap, isChapterBreak,
   FACTS_MAX, FACT_TEXT_MAX, factText, addFact, updateFact, deleteFact, factsPromptBlock,
   chatToMarkdown, chatToJson, chatToHtml, chatExportRows, trashExpired,
