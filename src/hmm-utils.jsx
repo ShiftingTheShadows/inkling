@@ -484,6 +484,13 @@ const S = {
   saveAssistChat: (id, v) => (v && v.length)
     ? __set(`hmm_assist_${id}`, v)
     : (__mem.delete(`hmm_assist_${id}`), __idbDel(`hmm_assist_${id}`), __notifyDataChange(`hmm_assist_${id}`)),
+  // F1: the last few drafts this user kept and rejected while building a
+  // character. Prompt material for the assist, capped, and deleted with the
+  // character like the rest of its data.
+  assistFeedback: id => __get(`hmm_assist_fb_${id}`, []),
+  saveAssistFeedback: (id, v) => (v && v.length)
+    ? __set(`hmm_assist_fb_${id}`, v)
+    : (__mem.delete(`hmm_assist_fb_${id}`), __idbDel(`hmm_assist_fb_${id}`), __notifyDataChange(`hmm_assist_fb_${id}`)),
   draft: id => __get(`hmm_draft_${id}`, ''),
   saveDraft: (id, v) => v ? __set(`hmm_draft_${id}`, v) : (__mem.delete(`hmm_draft_${id}`), __idbDel(`hmm_draft_${id}`)),
   lorebook: () => __get('hmm_lorebook', []),
@@ -503,8 +510,8 @@ const S = {
   },
   saveScripts: v => __set('hmm_scripts', v),
   deleteCharData: id => {
-    __mem.delete(`hmm_chat_${id}`); __mem.delete(`hmm_hist_${id}`); __mem.delete(`hmm_draft_${id}`); __mem.delete(`hmm_assist_${id}`);
-    __idbDel(`hmm_chat_${id}`); __idbDel(`hmm_hist_${id}`); __idbDel(`hmm_draft_${id}`); __idbDel(`hmm_assist_${id}`);
+    __mem.delete(`hmm_chat_${id}`); __mem.delete(`hmm_hist_${id}`); __mem.delete(`hmm_draft_${id}`); __mem.delete(`hmm_assist_${id}`); __mem.delete(`hmm_assist_fb_${id}`);
+    __idbDel(`hmm_chat_${id}`); __idbDel(`hmm_hist_${id}`); __idbDel(`hmm_draft_${id}`); __idbDel(`hmm_assist_${id}`); __idbDel(`hmm_assist_fb_${id}`);
     __chatOnDisk.delete(id); __chatLoaded.delete(id);
     const meta = { ...(__get('hmm_chat_meta', {}) || {}) };
     if (id in meta) { delete meta[id]; __setQuiet('hmm_chat_meta', meta); }
@@ -1176,7 +1183,8 @@ function renderMarkdown(text) {
 // A roleplay reply is three things — quoted speech, *actions*, and plain
 // prose — and they read better apart. This only runs for chat messages
 // (renderChatMarkdown), so every other markdown consumer is untouched.
-function __splitSpeech(text) {
+/* SPEECH-SPLIT-START */
+function __splitSpeech(text, { openEnd = false } = {}) {
   const out = [];
   let buf = '', i = 0;
   while (i < text.length) {
@@ -1184,11 +1192,19 @@ function __splitSpeech(text) {
     if (ch === '"' || ch === '“' || ch === '«') {
       const closer = ch === '“' ? '”' : ch === '«' ? '»' : '"';
       const end = text.indexOf(closer, i + 1);
-      // An unclosed quote (mid-stream) stays prose rather than flickering.
       if (end > i + 1) {
         if (buf) out.push({ kind: 'prose', text: buf });
         out.push({ kind: 'say', text: text.slice(i + 1, end) });
         buf = ''; i = end + 1; continue;
+      }
+      // Mid-stream the closing quote has not arrived yet. A finished message
+      // keeps an unclosed quote as prose (it was probably a stray mark), but a
+      // streaming one already shows it as speech: otherwise the paragraph
+      // restyles under the reader the instant the closing quote lands.
+      if (openEnd && text.slice(i + 1).trim()) {
+        if (buf) out.push({ kind: 'prose', text: buf });
+        out.push({ kind: 'say', text: text.slice(i + 1) });
+        return out;
       }
     }
     buf += ch; i++;
@@ -1196,8 +1212,9 @@ function __splitSpeech(text) {
   if (buf) out.push({ kind: 'prose', text: buf });
   return out;
 }
+/* SPEECH-SPLIT-END */
 
-function __mdBeat(raw) {
+function __mdBeat(raw, opts = {}) {
   const text = String(raw);
   const trimmed = text.trim();
   const inline = s => __mdInline(__escHtml(s)).replace(/\n/g, '<br>');
@@ -1207,7 +1224,7 @@ function __mdBeat(raw) {
     return `<p class="md-p md-beat md-beat-action">${inline(trimmed)}</p>`;
   }
 
-  const parts = __splitSpeech(text);
+  const parts = __splitSpeech(text, { openEnd: !!opts.streaming });
   if (!parts.some(p => p.kind === 'say')) return null;
 
   const html = parts.map(p => p.kind === 'say'
@@ -1219,9 +1236,9 @@ function __mdBeat(raw) {
   return `<p class="md-p md-beat${speechOnly ? ' md-beat-speech' : ' md-beat-mixed'}">${html}</p>`;
 }
 
-function renderChatMarkdown(text) {
+function renderChatMarkdown(text, opts = {}) {
   if (!text) return '';
-  return __mdBlocks(String(text).split('\n'), { chat: true });
+  return __mdBlocks(String(text).split('\n'), { chat: true, streaming: !!opts.streaming });
 }
 
 // Split out from renderMarkdown so an alignment fence can recurse and keep
@@ -1325,7 +1342,7 @@ function __mdBlocks(lines, opts) {
     // Structure (lists, code, headings, quotes, fences) keeps the ordinary
     // renderer; only plain prose paragraphs are split into chat beats.
     const beat = opts?.chat && !/^\s*(?:```|#{1,6}\s|>\s?|[-*+]\s|\d+\.\s|:::|-\s*$)/m.test(paraText)
-      ? __mdBeat(paraText)
+      ? __mdBeat(paraText, opts)
       : null;
     blocks.push(beat || `<p class="md-p">${__mdInline(__escHtml(paraText)).replace(/\n/g, '<br>')}</p>`);
   }
@@ -3272,6 +3289,285 @@ function groupContinueSpeaker(members, lastMsg) {
 }
 /* GROUP-CONTINUE-END */
 
+/* ASSIST-FEEDBACK-START */
+// F1 — what the user kept is the strongest style signal the app already has.
+// An in-place edit of an assist reply, a SAVE after rewriting a fragment and a
+// RETRY that threw a reply away all say something about the voice this person
+// wants. Keep a short capped list per character and offer it to the model as
+// examples instead of letting the evidence expire with the panel.
+const ASSIST_FEEDBACK_MAX = 5;
+
+function __fbClip(s) {
+  const t = String(s ?? '').trim();
+  return t.length > 600 ? t.slice(0, 600) + '…' : t;
+}
+
+function assistFeedbackAdd(list, entry = {}) {
+  const text = __fbClip(entry.text);
+  const items = (Array.isArray(list) ? list : []).filter(e => e && e.text);
+  if (!text) return items;
+  const kind = entry.kind === 'rejected' ? 'rejected' : 'kept';
+  const item = { kind, text, at: entry.at || new Date().toISOString() };
+  const prev = __fbClip(entry.previous);
+  if (prev && prev !== text) item.previous = prev;
+  const rest = items.filter(e => !(e.kind === kind && e.text === item.text));
+  const next = [item, ...rest];
+  return [
+    ...next.filter(e => e.kind === 'kept').slice(0, ASSIST_FEEDBACK_MAX),
+    ...next.filter(e => e.kind === 'rejected').slice(0, ASSIST_FEEDBACK_MAX),
+  ];
+}
+
+function assistFeedbackBlock(list, { max = 3 } = {}) {
+  const all = (Array.isArray(list) ? list : []).filter(e => e && e.text);
+  const kept = all.filter(e => e.kind === 'kept').slice(0, max);
+  const rejected = all.filter(e => e.kind === 'rejected').slice(0, max);
+  if (!kept.length && !rejected.length) return '';
+  const parts = ['The user has been editing this character. Match the voice of what they KEPT; do not imitate what they REJECTED.'];
+  if (kept.length) parts.push(`KEPT (kept or rewritten toward):\n${kept.map(e => `- ${e.text}`).join('\n')}`);
+  if (rejected.length) parts.push(`REJECTED (rewritten or regenerated away from):\n${rejected.map(e => `- ${e.text}`).join('\n')}`);
+  return `\n\n${parts.join('\n\n')}`;
+}
+/* ASSIST-FEEDBACK-END */
+
+/* AUDIT-START */
+// F2 — the two checks the app never had: a card that contradicts itself, and a
+// voice that drifts in play. Both are pure prompt builders plus a normalizer,
+// so the shapes can be tested without a provider.
+const AUDIT_FIELDS = ['name', 'description', 'personality', 'scenario', 'firstMessage', 'alternateGreetings', 'exampleDialogues', 'systemPrompt'];
+const AUDIT_SEVERITIES = ['high', 'medium', 'low'];
+
+function __auditFieldText(form, f) {
+  const v = form ? form[f] : '';
+  if (Array.isArray(v)) return v.map(x => String(x || '').trim()).filter(Boolean).map((g, i) => `${i + 1}. ${g}`).join('\n');
+  return String(v ?? '').trim();
+}
+
+function auditCardPrompt(form = {}) {
+  const body = AUDIT_FIELDS
+    .filter(f => __auditFieldText(form, f))
+    .map(f => `### ${f}\n${__auditFieldText(form, f).slice(0, 1800)}`)
+    .join('\n\n');
+  return {
+    system: `You are a continuity editor for AI roleplay character cards. Read the card and report contradictions and gaps that would make the character play inconsistently: a scenario that contradicts the first message or a greeting, personality traits contradicted by the example dialogue, an appearance or history that changes between fields, greetings that contradict each other, or a speech style that does not match the stated personality. Do not rewrite for taste; only real inconsistencies. Return ONLY JSON: {"findings":[{"field":"personality","severity":"high|medium|low","problem":"one sentence","fix":"the complete corrected value for that field, or an empty string if a human has to decide"}]}. At most 8 findings, strongest first. field must be one of: ${AUDIT_FIELDS.join(', ')}.`,
+    user: `CHARACTER CARD\n\n${body || '(empty card)'}`,
+  };
+}
+
+function __auditJson(raw) {
+  if (raw && typeof raw === 'object') return raw;
+  const txt = String(raw || '').replace(/```(?:json)?/gi, '').trim();
+  const s = txt.indexOf('{'), e = txt.lastIndexOf('}');
+  try { return JSON.parse(s >= 0 && e > s ? txt.slice(s, e + 1) : txt); } catch { return null; }
+}
+
+function normalizeAuditFindings(raw) {
+  const obj = __auditJson(raw);
+  const list = Array.isArray(obj) ? obj : Array.isArray(obj?.findings) ? obj.findings : [];
+  const out = [];
+  for (const f of list) {
+    if (!f || typeof f !== 'object') continue;
+    const problem = String(f.problem || f.issue || '').trim();
+    if (!problem) continue;
+    const field = AUDIT_FIELDS.includes(f.field) ? f.field : '';
+    const sev = String(f.severity || '').toLowerCase();
+    out.push({
+      field,
+      severity: AUDIT_SEVERITIES.includes(sev) ? sev : 'medium',
+      problem: problem.slice(0, 400),
+      fix: typeof f.fix === 'string' ? f.fix.trim().slice(0, 4000) : '',
+    });
+    if (out.length >= 8) break;
+  }
+  return out;
+}
+
+function auditDriftPrompt({ char = {}, persona = {}, messages = [] } = {}) {
+  const lines = (Array.isArray(messages) ? messages : []).slice(-16).map(m => {
+    const t = typeof m.content === 'string' ? m.content
+      : Array.isArray(m.content) ? (m.content.find?.(c => c && c.type === 'text')?.text || '') : '';
+    const who = m.narrator ? 'NARRATOR' : m.role === 'user' ? (persona.name || 'User') : (char.name || 'Character');
+    return `${who}: ${String(t).slice(0, 700)}`;
+  }).join('\n');
+  return {
+    system: `You check one roleplay scene for voice drift. Compare the character's recent lines with their card and with how they spoke earlier in the scene. Report only concrete drift: a change of register or vocabulary, a dropped speech habit, a retconned fact about the setting or themselves, or a group member who vanished with no narrative reason. Ignore plot choices and pacing. Return ONLY JSON: {"findings":[{"severity":"high|medium|low","problem":"one sentence naming the exact drift","quote":"the short line that shows it"}]}. At most 6, strongest first. An empty findings array is a valid answer.`,
+    user: `CHARACTER: ${char.name || 'Unnamed'}\nPersonality: ${String(char.personality || '').slice(0, 600)}\nDescription: ${String(char.description || '').slice(0, 600)}\nScenario: ${String(char.scenario || '').slice(0, 400)}\nVoice notes: ${String(char.systemPrompt || '').slice(0, 400)}\n\nSCENE (most recent last)\n${lines || '(empty)'}`,
+  };
+}
+
+function normalizeDriftFindings(raw) {
+  const obj = __auditJson(raw);
+  const list = Array.isArray(obj) ? obj : Array.isArray(obj?.findings) ? obj.findings : [];
+  const out = [];
+  for (const f of list) {
+    if (!f || typeof f !== 'object') continue;
+    const problem = String(f.problem || f.issue || '').trim();
+    if (!problem) continue;
+    const sev = String(f.severity || '').toLowerCase();
+    out.push({
+      severity: AUDIT_SEVERITIES.includes(sev) ? sev : 'medium',
+      problem: problem.slice(0, 400),
+      quote: typeof f.quote === 'string' ? f.quote.trim().slice(0, 300) : '',
+    });
+    if (out.length >= 6) break;
+  }
+  return out;
+}
+/* AUDIT-END */
+
+/* DISTILL-START */
+// F5 — a scene that worked is card material. Turn what actually happened back
+// into example dialogue and a scenario, so the card stops lagging behind play.
+const DISTILL_FIELDS = ['exampleDialogues', 'personality', 'scenario'];
+
+function distillChatPrompt({ char = {}, persona = {}, messages = [], fields = DISTILL_FIELDS } = {}) {
+  const picked = (Array.isArray(fields) && fields.length ? fields : DISTILL_FIELDS).filter(f => DISTILL_FIELDS.includes(f));
+  const lines = (Array.isArray(messages) ? messages : []).filter(m => m && !m.isSummary).slice(-40).map(m => {
+    const t = typeof m.content === 'string' ? m.content
+      : Array.isArray(m.content) ? (m.content.find?.(c => c && c.type === 'text')?.text || '') : '';
+    const who = m.narrator ? 'NARRATOR' : m.role === 'user' ? (persona.name || 'User') : (char.name || 'Character');
+    return `${who}: ${String(t).slice(0, 800)}`;
+  }).join('\n');
+  return {
+    fields: picked,
+    system: `You turn a played roleplay scene into character-card text. Use only what the scene actually established about voice, manner and situation — do not invent new facts. Return ONLY JSON with these fields: ${picked.join(', ')}. exampleDialogues: 3-4 short exchanges in the exact register the character used, written with {{user}} and {{char}} placeholders. personality: 2-3 sentences describing the traits the scene demonstrated, including speech habits. scenario: 1-2 sentences on where the scene currently stands. No markdown, no prose outside the JSON.`,
+    user: `CHARACTER: ${char.name || 'Unnamed'}\nCurrent description: ${String(char.description || '').slice(0, 800)}\n\nPLAYED SCENE\n${lines || '(empty)'}`,
+  };
+}
+
+function normalizeDistilledFields(parsed, fields = DISTILL_FIELDS) {
+  const out = {};
+  (Array.isArray(fields) ? fields : DISTILL_FIELDS).forEach(f => {
+    const v = parsed ? parsed[f] : '';
+    if (typeof v === 'string' && v.trim()) out[f] = v.trim().slice(0, 6000);
+  });
+  return out;
+}
+/* DISTILL-END */
+
+/* FRAGMENT-START */
+// F6 — rewrite one selected span of a reply, not the whole message. The result
+// replaces the span in the editor so the rest of the message stays untouched
+// and the user still has to save it.
+const FRAGMENT_TONES = [
+  { id: 'shorten', label: 'SHORTER', hint: 'Shorter: cut it to its strongest sentence or two, keeping the same intent.' },
+  { id: 'dialogue', label: 'MORE DIALOGUE', hint: 'More dialogue: turn most of it into spoken lines with at most one short action beat.' },
+  { id: 'plain', label: 'PLAINER', hint: 'Plainer: simpler words and shorter sentences, same meaning and voice.' },
+  { id: 'punch', label: 'PUNCH UP', hint: 'Punch up: sharper verbs and more concrete sensory detail, about the same length.' },
+];
+
+function fragmentToneHint(id) {
+  const t = FRAGMENT_TONES.find(x => x.id === id);
+  return t ? t.hint : '';
+}
+
+function fragmentPrompt({ char = {}, persona = {}, text = '', fragment = '', tone = '', style = '' } = {}) {
+  const hint = fragmentToneHint(tone);
+  return {
+    system: `You rewrite one selected fragment inside a roleplay message written by ${persona.name || 'the user'}. The reply must be a drop-in replacement for that fragment: same point of view and intent, no quotation marks around the whole reply, no label, no surrounding text.${hint ? `\n${hint}` : ''}${style ? `\n${style}` : ''}\n\nReturn ONLY the rewritten fragment.`,
+    user: `Character in the scene: ${char.name || 'Character'}.\n\nThe whole message:\n${String(text).slice(0, 4000)}\n\nRewrite only this fragment:\n${String(fragment).slice(0, 2000)}`,
+  };
+}
+
+function fragmentSplice(text, start, end, replacement) {
+  const val = typeof text === 'string' ? text : '';
+  const body = typeof replacement === 'string' ? replacement : '';
+  const clamp = n => Math.max(0, Math.min(Math.round(Number(n) || 0), val.length));
+  let s = clamp(start);
+  let e = Math.max(s, clamp(end));
+  if (s === e) return { value: val, start: s, end: s, changed: false };
+  return { value: val.slice(0, s) + body + val.slice(e), start: s, end: s + body.length, changed: true };
+}
+/* FRAGMENT-END */
+
+/* SCENES-START */
+// F7 — a long roleplay needs a table of contents. One entry per spoken beat and
+// per scene break, pointing at the message it came from.
+function sceneBeats(messages = []) {
+  const out = [];
+  (Array.isArray(messages) ? messages : []).forEach(m => {
+    if (!m || m.isSummary || m.role !== 'assistant') return;
+    const text = typeof m.content === 'string' ? m.content
+      : Array.isArray(m.content) ? (m.content.find?.(c => c && c.type === 'text')?.text || '') : '';
+    if (!text.trim()) return;
+    const who = String(m.charName || m.author || '').trim();
+    text.split(/\n{2,}/).forEach(raw => {
+      const p = raw.trim();
+      if (!p) return;
+      if (/^(?:-{3,}|\*{3,}|_{3,})$/.test(p)) { out.push({ msgId: m.id, charId: m.charId || '', kind: 'break', who: '', text: '' }); return; }
+      if (/^(?:\*[^*\n]+\*|_[^_\n]+_)$/.test(p)) return; // an action pose alone is not a scene beat
+      if (!/"[^"]+"|“[^”]+”|«[^»]+»/.test(p)) return;
+      const clean = p.replace(/[*_`]/g, '').replace(/\s+/g, ' ').trim();
+      out.push({ msgId: m.id, charId: m.charId || '', kind: 'say', who, text: clean.length > 96 ? clean.slice(0, 96) + '…' : clean });
+    });
+  });
+  return out.slice(0, 240);
+}
+/* SCENES-END */
+
+/* AI-ERRORS-START */
+// F9 — one generic toast for a missing key, a 401 and a 429 tells the user
+// nothing about what to do next. Classify the failure once and say it plainly.
+function classifyAIError(err) {
+  const name = String(err?.name || '');
+  const raw = String(err?.message || err || '');
+  if (name === 'AbortError' || /aborted|aborterror/i.test(`${name} ${raw}`)) {
+    return { kind: 'abort', message: 'Stopped', retryable: false };
+  }
+  const status = Number(err?.status) || Number((raw.match(/\b(4\d\d|5\d\d)\b/) || [])[1]) || 0;
+  if (status === 401 || status === 403 || /unauthori[sz]ed|invalid (?:api )?key|missing (?:api )?key|\b401\b|\b403\b/i.test(raw)) {
+    return { kind: 'auth', message: 'The API key was refused — check Settings → Providers.', retryable: false };
+  }
+  if (status === 429 || /rate limit|too many requests|\b429\b/i.test(raw)) {
+    return { kind: 'rate-limit', message: 'Rate limited by the provider — wait a moment, then retry.', retryable: true };
+  }
+  if (status === 404 || /model[^.]{0,40}not found|unknown model|\b404\b/i.test(raw)) {
+    return { kind: 'model', message: 'That model is not available on this endpoint — check the model id in Settings.', retryable: false };
+  }
+  if (status >= 500 || /timeout|timed out|network|failed to fetch|fetch failed|unreachable|ECONN/i.test(raw)) {
+    return { kind: 'network', message: 'The provider did not answer — check the endpoint, then retry.', retryable: true };
+  }
+  if (/json|parse|no requested fields|could not parse/i.test(raw)) {
+    return { kind: 'format', message: 'The model answered in a form that could not be used — retry, or ask for fewer fields.', retryable: true };
+  }
+  return { kind: 'unknown', message: raw || 'Something went wrong.', retryable: true };
+}
+/* AI-ERRORS-END */
+
+/* PARTIAL-JSON-START */
+// F9 — read a JSON object while it is still streaming so a slow local model
+// shows finished fields as they arrive instead of a spinner with no evidence
+// of progress. Values are read only up to the closing quote, so a half-written
+// value is included but never mistaken for a complete one.
+function partialJsonFields(buffer) {
+  const src = String(buffer || '');
+  const out = {};
+  const re = /"([A-Za-z_][\w]*)"\s*:\s*"/g;
+  let m;
+  while ((m = re.exec(src))) {
+    const key = m[1];
+    let i = re.lastIndex, val = '', closed = false;
+    while (i < src.length) {
+      const ch = src[i];
+      if (ch === '\\') {
+        const n = src[i + 1];
+        const map = { n: '\n', t: '\t', r: '\r', '"': '"', '\\': '\\', '/': '/' };
+        if (n in map) { val += map[n]; i += 2; continue; }
+        if (n === 'u' && /^[0-9a-f]{4}$/i.test(src.slice(i + 2, i + 6))) {
+          val += String.fromCharCode(parseInt(src.slice(i + 2, i + 6), 16)); i += 6; continue;
+        }
+        i++; continue;
+      }
+      if (ch === '"') { closed = true; break; }
+      val += ch; i++;
+    }
+    if (val.trim()) out[key] = val;
+    if (!closed) break;
+  }
+  return out;
+}
+/* PARTIAL-JSON-END */
+
 Object.assign(window, {
   AppCtx, S, genId, estimateTokens, compressImage, uploadImage, CHANGELOG,
   formatTime, formatDate, renderMarkdown, renderChatMarkdown,
@@ -3280,6 +3576,10 @@ Object.assign(window, {
   shouldAutoSummarize, utilitySettings, assistReviewNext, assistReviewText, assistReviewCycle,
   assistScopeFromDraft, assistScopeSplice, assistTonePresets, assistToneHint,
   groupContinueSpeaker,
+  assistFeedbackAdd, assistFeedbackBlock, AUDIT_FIELDS, auditCardPrompt, normalizeAuditFindings,
+  auditDriftPrompt, normalizeDriftFindings, DISTILL_FIELDS, distillChatPrompt, normalizeDistilledFields,
+  FRAGMENT_TONES, fragmentToneHint, fragmentPrompt, fragmentSplice,
+  sceneBeats, classifyAIError, partialJsonFields,
   chatToMarkdown, chatToJson, chatToHtml, chatExportRows, trashExpired,
   parseOpenAIUsage, parseAnthropicUsage, mergeUsage, contextTokensFromMessages,
   resolveContextLength, contextMeter, modelContextLength,

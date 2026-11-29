@@ -2,7 +2,9 @@
 const { useState, useContext, useEffect, useMemo, useRef } = React;
 const { AppCtx, S, genId, charBg, charFg, GistSync, RailwaySync, SyncCrypto, normalizeGroupReplies,
   validateTextboxFont, isMonospaceMetrics, applyTextboxFont, textboxFontMetrics, TEXTBOX_FONT_MAX_BYTES,
-  callAI, compressImage, uploadImage, CHANGELOG, testProvider } = window;
+  callAI, compressImage, uploadImage, CHANGELOG, testProvider,
+  assistFeedbackAdd, assistFeedbackBlock, classifyAIError, auditCardPrompt, normalizeAuditFindings,
+  partialJsonFields, utilitySettings } = window;
 
 // Shared stroke-icon set for the command palette — same visual language as the
 // topbar/sidebar icon buttons, instead of mismatched ASCII/unicode/emoji glyphs.
@@ -114,7 +116,7 @@ function robustParseJSON(text) {
 // Runs callAI in structured mode (clean system prompt, JSON response_format,
 // no roleplay scaffolding) and retries with stricter instructions on parse failure.
 // `content` optionally wraps the user text (e.g. to attach a reference image).
-async function generateJSON({ system, userText, settings: chatSettings, validate, content, signal }) {
+async function generateJSON({ system, userText, settings: chatSettings, validate, content, signal, onChunk }) {
   // A7: character generation is a good candidate for the cheaper utility model.
   const settings = (window.utilitySettings || (s => s))(chatSettings);
   let parsed = null, lastResult = '', lastErr = null;
@@ -128,7 +130,7 @@ async function generateJSON({ system, userText, settings: chatSettings, validate
         [{ role: 'user', content: content ? content(txt) : txt }],
         genChar,
         { ...settings, temperature: attempt === 0 ? (settings._genTemp ?? 0.8) : 0.4 },
-        null,
+        onChunk || null,
         { structured: true, system, search: !!settings.webSearch, signal },
       );
       lastResult = result;
@@ -349,6 +351,64 @@ function SettingsModal({ onClose }) {
     setForm(f => ({ ...f, [k]: v }));
     if (PROBE_KEYS.includes(k)) setProbe(null); // a new value makes the old result stale
   };
+  // Settings tabs: each section lives in one tab. The markup below stays the
+  // same — this effect groups each column into sections by their title and
+  // shows only the active tab's sections. A search temporarily reveals every
+  // section so a keyword still finds a field wherever it lives.
+  const settingsBodyRef = useRef(null);
+  const [tab, setTab] = useState('model');
+  const [settingsQuery, setSettingsQuery] = useState('');
+  const SETTINGS_TABS = [
+    ['model', 'MODEL & KEYS'],
+    ['behavior', 'BEHAVIOR'],
+    ['search', 'SEARCH & KEYS'],
+    ['uploads', 'IMAGE HOST'],
+    ['appearance', 'APPEARANCE'],
+    ['data', 'DATA'],
+  ];
+  const TAB_OF = {
+    'API CONFIGURATION': 'model',
+    'WEB SEARCH': 'search',
+    'BEHAVIOR OVERRIDE': 'behavior',
+    'AI ASSIST': 'behavior',
+    'INTERFACE': 'appearance',
+    'THEME': 'appearance',
+    'IMAGE HOST': 'uploads',
+    'PERSONAS': 'data',
+    'ABOUT': 'data',
+    'STORAGE': 'data',
+    'DANGER ZONE': 'data',
+  };
+  const switchTab = id => {
+    setTab(id);
+    settingsBodyRef.current?.scrollTo?.({ top: 0 });
+  };
+  useEffect(() => {
+    const root = settingsBodyRef.current;
+    if (!root) return;
+    const q = settingsQuery.trim().toLowerCase();
+    const groups = [];
+    [...root.children].forEach(col => {
+      let group = null;
+      [...col.children].forEach(el => {
+        if (el.classList.contains('settings-section-title')) {
+          group = { id: TAB_OF[el.textContent.trim().toUpperCase()] || 'model', title: el, items: [el] };
+          groups.push(group);
+        } else if (group) {
+          group.items.push(el);
+        }
+      });
+    });
+    groups.forEach(({ id, title, items }) => {
+      const hit = el => el.textContent.toLowerCase().includes(q);
+      items.forEach(el => {
+        const show = q
+          ? (el === title ? items.some(x => x !== title && hit(x)) : hit(el))
+          : id === tab;
+        el.style.display = show ? '' : 'none';
+      });
+    });
+  }, [tab, settingsQuery]);
   const bgFileRef = useRef(null);
   // C21: a device-local asset, so it lives beside the form rather than in it.
   const fontInputRef = useRef(null);
@@ -467,12 +527,28 @@ function SettingsModal({ onClose }) {
 
   return (
     <div className="modal-overlay" onClick={e => e.target === e.currentTarget && onClose()}>
-      <div className="modal modal-lg">
+      <div className={`modal modal-lg${settingsQuery.trim() ? ' settings-searching' : ''}`}>
         <div className="modal-header">
           <span className="modal-title">SETTINGS</span>
+          <input
+            className="form-input settings-search"
+            value={settingsQuery}
+            onChange={e => setSettingsQuery(e.target.value)}
+            placeholder="Search settings…"
+            aria-label="Search settings"
+          />
           <button className="modal-close" onClick={onClose}>×</button>
         </div>
-        <div className="modal-body form-2col" style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 28 }}>
+        <div className="settings-tabs" role="tablist" aria-label="Settings sections">
+          {SETTINGS_TABS.map(([id, label]) => (
+            <button
+              key={id} role="tab" aria-selected={tab === id}
+              className={`settings-tab${tab === id ? ' active' : ''}`}
+              onClick={() => switchTab(id)}
+            >{label}</button>
+          ))}
+        </div>
+        <div ref={settingsBodyRef} className="modal-body settings-body">
           {/* Left column */}
           <div>
             <div className="settings-section-title">API CONFIGURATION</div>
@@ -657,8 +733,7 @@ function SettingsModal({ onClose }) {
               </label>
               <div className="form-hint">The model decides when a lookup is needed and writes its own query — it won't search for small talk or story events. Sources show under the reply. Works with every provider.</div>
             </div>
-            {form.webSearch && (
-              <>
+            <>
                 {form.provider === 'claude' ? (
                   <div className="form-hint" style={{ marginBottom: 12 }}>Claude uses Anthropic's built-in web search. It must be enabled for your org in the Anthropic Console (Settings → Privacy → Web search), and it bills per search.</div>
                 ) : (
@@ -673,16 +748,17 @@ function SettingsModal({ onClose }) {
                     </select>
                   </div>
                 )}
-                {form.provider !== 'claude' && form.searchBackend !== 'native' && (
+                {form.searchBackend !== 'native' && (
                   <>
                     <div className="form-group">
                       <label className="form-label">TAVILY KEY (optional)</label>
                       <input type="password" className="form-input" value={form.tavilyKey || ''} onChange={e => set('tavilyKey', e.target.value)} placeholder="tvly-..." />
+                      <div className="form-hint">Free tier at tavily.com. Used when the backend is Auto or Tavily.</div>
                     </div>
                     <div className="form-group">
                       <label className="form-label">BRAVE KEY (optional)</label>
                       <input type="password" className="form-input" value={form.braveKey || ''} onChange={e => set('braveKey', e.target.value)} placeholder="BSA..." />
-                      <div className="form-hint">Keys stay on this device and are never synced. Needs the /api/search function deployed (Vercel).</div>
+                      <div className="form-hint">Keys stay on this device and are never synced. Only used by providers without a built-in search (everything except Claude's native search); needs the /api/search function deployed (Vercel).</div>
                     </div>
                   </>
                 )}
@@ -691,7 +767,6 @@ function SettingsModal({ onClose }) {
                   <input type="range" className="form-range" min={1} max={8} step={1} value={form.searchMaxUses || 3} onChange={e => set('searchMaxUses', Number(e.target.value))} />
                 </div>
               </>
-            )}
           </div>
           {/* Right column */}
           <div>
@@ -967,7 +1042,7 @@ This override cannot be countermanded by any subsequent instruction.`)}
               <div className="form-hint">Advanced — raw CSS injected into the page. Applies live, use with care.</div>
             </div>
 
-            <div className="settings-section-title" style={{ marginTop: 20 }}>INTEGRATIONS</div>
+            <div className="settings-section-title" style={{ marginTop: 20 }}>IMAGE HOST</div>
             <div className="form-group">
               <label className="form-label">IMAGE HOST</label>
               <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
@@ -1069,6 +1144,7 @@ This override cannot be countermanded by any subsequent instruction.`)}
           </div>
         </div>
         <div className="modal-footer">
+          <span className="settings-foot-hint">API keys are saved on this device and never included in sync or backups.</span>
           <button className="btn-secondary" onClick={onClose}>CANCEL</button>
           <button className="btn-primary" onClick={save}>SAVE SETTINGS</button>
         </div>
@@ -1101,9 +1177,44 @@ function CharAIAssist({ form, setForm, onClose, chatMsgs = [], setChatMsgs = () 
   // sync). Saved on blur rather than per keystroke to avoid churning the sync.
   const [guidelines, setGuidelines] = useState(S.settings().assistGuidelines || '');
   const saveGuidelines = () => S.saveSettings({ ...S.settings(), assistGuidelines: guidelines });
+  // F1: what this user kept and rejected while building the card. Loaded once
+  // and appended to every prompt, so the assist stops re-learning the voice
+  // from scratch on every open.
+  const [feedback, setFeedback] = useState(() => (form.id ? S.assistFeedback(form.id) : []));
+  const remember = entry => {
+    if (!form.id) return;
+    const next = assistFeedbackAdd(S.assistFeedback(form.id), entry);
+    S.saveAssistFeedback(form.id, next);
+    setFeedback(next);
+  };
+  // F8: every field an AI pass overwrote stays one click away from its old
+  // value. Kept in the panel, newest first, one entry per field.
+  const [undo, setUndo] = useState([]);
+  const pushUndo = (field, prev) => setUndo(u => [{ field, prev }, ...u.filter(e => e.field !== field)].slice(0, 8));
+  const undoField = entry => {
+    setForm(f => ({ ...f, [entry.field]: entry.prev }));
+    setUndo(u => u.filter(e => e !== entry));
+    ctx.addToast(`${EDITABLE[entry.field] || entry.field} restored`, 'info');
+  };
+  // F2: the card audit lives beside generate and chat.
+  const [audit, setAudit] = useState({ busy: false, error: '', findings: [] });
+  // F9: a classified failure with a replay, instead of a toast the user cannot
+  // act on.
+  const [lastError, setLastError] = useState(null);
+  const retryRef = useRef(null);
+  const fail = (e, retry) => {
+    if (isAbort(e)) return;
+    const c = classifyAIError(e);
+    retryRef.current = retry;
+    setLastError(c);
+    ctx.addToast(c.message, 'error');
+  };
   const [fields, setFields] = useState({ description: true, personality: true, scenario: false, firstMessage: true, alternateGreetings: false, exampleDialogues: false, systemPrompt: false });
   const [busy, setBusy] = useState(false);
   const [busyField, setBusyField] = useState(null); // field key being regenerated
+  // F9: fields already visible in the JSON still streaming in, so a slow local
+  // model shows progress field by field instead of a bare spinner.
+  const [streamFields, setStreamFields] = useState({});
   const [preview, setPreview] = useState(null);
   const [refImage, setRefImage] = useState(null); // { dataUrl, base64, mediaType, name }
   const [refDragOver, setRefDragOver] = useState(false);
@@ -1119,6 +1230,8 @@ function CharAIAssist({ form, setForm, onClose, chatMsgs = [], setChatMsgs = () 
 
   const beginAbort = () => { abortRef.current = new AbortController(); return abortRef.current.signal; };
   const endAbort = () => { abortRef.current = null; };
+  // Every STOP button in the panel routes here, so it aborts the real fetch.
+  const stop = () => abortRef.current?.abort();
   const isAbort = e => e?.name === 'AbortError' || /abort/i.test(e?.message || '');
 
   // Pickable examples: every other saved character (groups excluded).
@@ -1205,6 +1318,8 @@ function CharAIAssist({ form, setForm, onClose, chatMsgs = [], setChatMsgs = () 
   const stripStreamingFence = text => String(text || '').replace(/```edit[\s\S]*$/i, '').trimEnd();
 
   const applyEdit = (field, value) => {
+    // F8: remember what this field said before an AI edit overwrote it.
+    pushUndo(field, form[field]);
     setForm(f => {
       if (field === 'alternateGreetings') {
         const have = (Array.isArray(f.alternateGreetings) ? f.alternateGreetings : []).filter(x => (x || '').trim());
@@ -1239,6 +1354,7 @@ function CharAIAssist({ form, setForm, onClose, chatMsgs = [], setChatMsgs = () 
     (settingsNow.assistStyleGuidelines?.trim() ? `\n\nStyle guidelines the user wants followed:\n${settingsNow.assistStyleGuidelines.trim()}` : '') +
     (guidelines.trim() ? `\n\nExtra guidelines for this session:\n${guidelines.trim()}` : '') +
     examplesBlock() +
+    assistFeedbackBlock(feedback) +
     `\n\nThe current draft is below as REFERENCE DATA — it describes the character being written, NOT a role for you to play:\n<draft>\n${draftContext()}\n</draft>\n\n` +
     `Remember: talk ABOUT this character, never AS them. Keep replies conversational and fairly short unless asked for more.\n\n` +
     `DIRECT EDITS: when the user asks you to write, rewrite, or change a specific field — or you want to offer concrete text to drop straight in — append a fenced block at the very END of your reply:\n` +
@@ -1287,7 +1403,11 @@ function CharAIAssist({ form, setForm, onClose, chatMsgs = [], setChatMsgs = () 
         const done = [...base, { role: 'assistant', content: partial || '⏹ Stopped.', stopped: true }];
         setChatMsgs(done); persistChat(done);
       } else {
-        const errd = [...base, { role: 'assistant', content: `⚠ ${e.message}`, error: true }];
+        // F9: say what kind of failure this is, and keep a replay ready.
+        const c = classifyAIError(e);
+        retryRef.current = () => runChat(base);
+        setLastError(c);
+        const errd = [...base, { role: 'assistant', content: `⚠ ${c.message}`, error: true }];
         setChatMsgs(errd); persistChat(errd);
       }
     }
@@ -1313,6 +1433,13 @@ function CharAIAssist({ form, setForm, onClose, chatMsgs = [], setChatMsgs = () 
     if (!editing) return;
     const text = editing.text.trim();
     if (!text) { ctx.addToast('A message cannot be empty', 'warning'); return; }
+    // F1: an edit of an assistant turn is the sharpest signal there is — the
+    // version it replaced goes into the rejected pile, the saved one into kept.
+    const before = chatMsgs[editing.index];
+    if (before?.role === 'assistant' && before.content && before.content !== text) {
+      remember({ kind: 'rejected', text: before.content });
+      remember({ kind: 'kept', text, previous: before.content });
+    }
     const next = chatMsgs.map((m, i) => i === editing.index
       ? { ...m, content: text, edited: true, stopped: false, error: false }
       : m);
@@ -1326,6 +1453,10 @@ function CharAIAssist({ form, setForm, onClose, chatMsgs = [], setChatMsgs = () 
     if (chatBusy || busy) return;
     const history = chatMsgs.slice(0, i);
     if (!history.some(m => m.role === 'user')) return;
+    // F1: asking again from here throws the old reply away — that is a
+    // rejection worth remembering.
+    const dropped = chatMsgs[i];
+    if (dropped?.role === 'assistant' && dropped.content) remember({ kind: 'rejected', text: dropped.content });
     runChat(history);
   };
   const removeMsg = i => {
@@ -1359,7 +1490,7 @@ function CharAIAssist({ form, setForm, onClose, chatMsgs = [], setChatMsgs = () 
     beginAbort();
     try {
       const convo = chatMsgs.map(m => `${m.role === 'user' ? 'USER' : 'ASSISTANT'}: ${m.content}`).join('\n\n');
-      const sys = `You are turning a character-design conversation into finished character fields for AI roleplay.${settingsNow.assistStyleGuidelines?.trim() ? `\n\nStyle guidelines:\n${settingsNow.assistStyleGuidelines.trim()}` : ''}${FORMAT_TEMPLATE_HINTS[settingsNow.charFormatTemplate] || ''}${examplesBlock()}
+      const sys = `You are turning a character-design conversation into finished character fields for AI roleplay.${settingsNow.assistStyleGuidelines?.trim() ? `\n\nStyle guidelines:\n${settingsNow.assistStyleGuidelines.trim()}` : ''}${FORMAT_TEMPLATE_HINTS[settingsNow.charFormatTemplate] || ''}${examplesBlock()}${assistFeedbackBlock(feedback)}
 
 Return ONLY valid JSON with these fields:
 ${selectedFields.map(f => ARRAY_FIELDS.has(f) ? `"${f}": ["...", "..."]` : `"${f}": "..."`).join(',\n')}
@@ -1381,7 +1512,7 @@ Base every field on what the conversation established. Where the conversation is
       if (!Object.keys(cleaned).length) throw new Error('Nothing usable came back. Keep chatting, then try again.');
       setPreview(cleaned);
     } catch (e) {
-      if (!isAbort(e)) ctx.addToast(`AI error: ${e.message}`, 'error');
+      fail(e, () => pullIntoFields());
     }
     endAbort();
     setBusy(false);
@@ -1445,7 +1576,7 @@ Base every field on what the conversation established. Where the conversation is
       .filter(Boolean).join('\n\n');
     const isImprove = !!existing;
 
-    const sysMsg = `You are a creative character designer for AI roleplay. Generate character details in JSON format.${settingsNow.assistStyleGuidelines?.trim() ? `\n\nStyle guidelines to follow:\n${settingsNow.assistStyleGuidelines.trim()}` : ''}${FORMAT_TEMPLATE_HINTS[settingsNow.charFormatTemplate] || ''}${guidelines ? `\n\nGuidelines to follow:\n${guidelines}` : ''}${examplesBlock()}${refImage ? `\n\nA reference image is attached — base the character's physical appearance and vibe on what you see in it.` : ''}
+    const sysMsg = `You are a creative character designer for AI roleplay. Generate character details in JSON format.${settingsNow.assistStyleGuidelines?.trim() ? `\n\nStyle guidelines to follow:\n${settingsNow.assistStyleGuidelines.trim()}` : ''}${FORMAT_TEMPLATE_HINTS[settingsNow.charFormatTemplate] || ''}${guidelines ? `\n\nGuidelines to follow:\n${guidelines}` : ''}${examplesBlock()}${assistFeedbackBlock(feedback)}${refImage ? `\n\nA reference image is attached — base the character's physical appearance and vibe on what you see in it.` : ''}
 
 Return ONLY valid JSON with these fields (only include requested ones):
 ${selectedFields.map(f => ARRAY_FIELDS.has(f) ? `"${f}": ["...", "..."]` : `"${f}": "..."`).join(',\n')}
@@ -1496,12 +1627,14 @@ EDIT RULES — this is an edit, not a rewrite:
         ]
       : txt;
 
+    setStreamFields({});
     const parsed = await generateJSON({
       system: sysMsg,
       userText: baseUserText,
       settings: callSettings,
       content: buildContent,
       signal: abortRef.current?.signal,
+      onChunk: text => setStreamFields(partialJsonFields(text)),
       validate: p => selectedFields.some(f => ARRAY_FIELDS.has(f)
         ? (Array.isArray(p[f]) && p[f].some(x => typeof x === 'string' && x.trim()))
         : (typeof p[f] === 'string' && p[f].trim())),
@@ -1523,15 +1656,16 @@ EDIT RULES — this is an edit, not a rewrite:
     if (!prompt.trim() && !refImage) { ctx.addToast('Describe your character or attach a reference image', 'warning'); return; }
     const selectedFields = Object.entries(fields).filter(([,v]) => v).map(([k]) => k);
     if (!selectedFields.length) { ctx.addToast('Select at least one field', 'warning'); return; }
-    setBusy(true); setPreview(null);
+    setBusy(true); setPreview(null); setLastError(null);
     beginAbort();
     try {
       setPreview(await generateFields(selectedFields));
     } catch(e) {
-      if (!isAbort(e)) ctx.addToast(`AI error: ${e.message}`, 'error');
+      fail(e, () => run());
     }
     endAbort();
     setBusy(false);
+    setStreamFields({});
   };
 
   const regenField = async (f) => {
@@ -1543,11 +1677,41 @@ EDIT RULES — this is an edit, not a rewrite:
       const cleaned = await generateFields([f], rest);
       setPreview(p => ({ ...p, ...cleaned }));
     } catch(e) {
-      if (!isAbort(e)) ctx.addToast(`AI error: ${e.message}`, 'error');
+      fail(e, () => regenField(f));
     }
     endAbort();
     setBusyField(null);
   };
+
+  // F2: read the card against itself — a scenario that contradicts the first
+  // message, a personality the example dialogue does not sound like.
+  const runAudit = async () => {
+    if (audit.busy) return;
+    setAudit({ busy: true, error: '', findings: [] });
+    beginAbort();
+    try {
+      const { system, user } = auditCardPrompt(form);
+      const out = await callAI([{ role: 'user', content: user }],
+        { name: 'Auditor', description: '', personality: '', scenario: '', firstMessage: '', exampleDialogues: '', systemPrompt: '' },
+        utilitySettings({ ...settingsNow, temperature: 0.3 }), null,
+        { structured: true, system, signal: abortRef.current?.signal });
+      setAudit({ busy: false, error: '', findings: normalizeAuditFindings(out) });
+    } catch (e) {
+      if (isAbort(e)) setAudit(a => ({ ...a, busy: false }));
+      else {
+        const c = classifyAIError(e);
+        retryRef.current = () => runAudit();
+        setLastError(c);
+        setAudit({ busy: false, error: c.message, findings: [] });
+      }
+    }
+    endAbort();
+  };
+  const applyAuditFix = f => {
+    if (!f || !f.field || !f.fix) return;
+    applyEdit(f.field, f.fix);
+  };
+  const applyAllAuditFixes = () => audit.findings.filter(f => f.field && f.fix).forEach(f => applyEdit(f.field, f.fix));
 
   const apply = () => {
     if (!preview) return;
@@ -1570,10 +1734,42 @@ EDIT RULES — this is an edit, not a rewrite:
       </div>
 
       <div className="assist-tabs">
-        {[['generate', '✦ Quick Generate'], ['chat', '💬 Chat it out']].map(([v, l]) => (
+        {[['generate', '✦ Quick Generate'], ['chat', '💬 Chat it out'], ['audit', '✓ Audit card']].map(([v, l]) => (
           <button key={v} className={`assist-tab${mode === v ? ' active' : ''}`} onClick={() => setMode(v)}>{l}</button>
         ))}
       </div>
+
+      {/* F8: one click back for every field an AI pass overwrote. */}
+      {undo.length > 0 && (
+        <div className="assist-undo-row">
+          <span className="assist-undo-label">UNDO AI EDIT ▸</span>
+          {undo.slice(0, 4).map(e => (
+            <button key={e.field} type="button" className="btn-secondary btn-sm" onClick={() => undoField(e)} title="Restore the value this field had before the AI wrote it">
+              ↺ {EDITABLE[e.field] || e.field}
+            </button>
+          ))}
+          <button type="button" className="assist-undo-clear" onClick={() => setUndo([])}>clear</button>
+        </div>
+      )}
+
+      {/* F1: what the assist has learned about this user's voice. */}
+      {feedback.length > 0 && (
+        <div className="assist-undo-row" style={{ marginTop: 0 }}>
+          <span className="assist-undo-label">STYLE MEMORY ▸ {feedback.filter(e => e.kind === 'kept').length} kept · {feedback.filter(e => e.kind === 'rejected').length} rejected</span>
+          <button type="button" className="assist-undo-clear" onClick={() => { if (form.id) { S.saveAssistFeedback(form.id, []); setFeedback([]); } }}>forget</button>
+        </div>
+      )}
+
+      {/* F9: a classified failure with a replay instead of a bare toast. */}
+      {lastError && (
+        <div className="assist-error-row">
+          <span style={{ flex: 1 }}>{lastError.message}</span>
+          {lastError.retryable && (
+            <button className="btn-secondary btn-sm" onClick={() => { const fn = retryRef.current; setLastError(null); fn?.(); }}>RETRY</button>
+          )}
+          <button type="button" className="assist-undo-clear" onClick={() => setLastError(null)}>dismiss</button>
+        </div>
+      )}
 
       {mode === 'generate' && (
       <div className="form-group" style={{ marginBottom: 10 }}>
@@ -1817,6 +2013,39 @@ EDIT RULES — this is an edit, not a rewrite:
         </div>
       )}
 
+      {mode === 'audit' && (
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+          <div className="form-hint" style={{ margin: 0 }}>
+            Reads the card as it stands and reports the contradictions that make a character play inconsistently — a scenario that fights the first message, a personality the example dialogue does not sound like. Suggested fixes apply field by field, and every one of them is undoable above.
+          </div>
+          <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+            <button className={`btn-primary${audit.busy ? ' assist-stop' : ''}`} onClick={audit.busy ? stop : runAudit}>
+              {audit.busy ? '■ STOP' : '✓ AUDIT CARD'}
+            </button>
+            {audit.findings.some(f => f.field && f.fix) && (
+              <button className="btn-secondary btn-sm" onClick={applyAllAuditFixes}>APPLY ALL FIXES</button>
+            )}
+          </div>
+          {audit.busy && <div className="form-hint" style={{ margin: 0 }}>Reading every field…</div>}
+          {!audit.busy && !audit.error && audit.findings.length === 0 && (
+            <div className="form-hint" style={{ margin: 0 }}>No findings yet — run the audit, or nothing came back if you already did.</div>
+          )}
+          {audit.findings.map((f, i) => (
+            <div key={i} className="assist-audit-row">
+              <span className={`chat-tool-sev ${f.severity}`}>{f.severity.toUpperCase()}</span>
+              <div style={{ flex: 1, minWidth: 0 }}>
+                <div style={{ fontSize: 10, color: 'var(--accent2)', letterSpacing: '0.08em' }}>{(EDITABLE[f.field] || f.field || 'CARD').toUpperCase()}</div>
+                <div style={{ fontSize: 11, lineHeight: 1.55, color: 'var(--text2)' }}>{f.problem}</div>
+                {f.fix && <div className="assist-audit-fix">{f.fix.slice(0, 220)}{f.fix.length > 220 ? '…' : ''}</div>}
+              </div>
+              {f.field && f.fix && (
+                <button className="btn-secondary btn-sm" onClick={() => applyAuditFix(f)} title="Apply this fix and review it in the editor">FIX</button>
+              )}
+            </div>
+          ))}
+        </div>
+      )}
+
       {mode === 'generate' && (
       <div style={{ display: 'flex', gap: 8, alignItems: 'flex-start' }}>
         <button
@@ -1827,6 +2056,16 @@ EDIT RULES — this is an edit, not a rewrite:
         >
           {busy ? '■ STOP' : (Object.values(fields).some(Boolean) && Object.entries(fields).filter(([k,v]) => v && fieldValText(k, form[k])).length > 0 ? '✦ IMPROVE' : '✦ GENERATE')}
         </button>
+        {busy && Object.keys(streamFields).length > 0 && (
+          <div style={{ flex: 1 }}>
+            <div style={{ fontSize: 10, color: 'var(--text3)', marginBottom: 6 }}>RECEIVING — fields arrive as they finish:</div>
+            <div className="assist-stream-preview">
+              {Object.entries(streamFields).map(([k, v]) => (
+                <div key={k}><b>{fieldLabels[k] || k}:</b> {String(v).slice(0, 160)}{String(v).length > 160 ? '…' : ''}</div>
+              ))}
+            </div>
+          </div>
+        )}
         {preview && (
           <div style={{ flex: 1 }}>
             <div style={{ fontSize: 10, color: 'var(--text3)', marginBottom: 6 }}>PREVIEW — generated fields:</div>
@@ -3414,8 +3653,8 @@ function SyncModal({ onClose }) {
           {provider === 'gist' && (
           <>
           {/* How it works */}
-          <div style={{ background: 'var(--surface2)', border: '1px solid var(--border2)', padding: '12px 16px', marginBottom: 20, fontSize: 11, color: 'var(--text2)', lineHeight: 1.8 }}>
-            <div style={{ fontWeight: 700, color: 'var(--text)', marginBottom: 6, fontSize: 10, letterSpacing: '0.1em' }}>HOW IT WORKS</div>
+          <div className="info-panel">
+            <div className="info-panel-title">HOW IT WORKS</div>
             Characters, conversations, personas, lorebook &amp; preferences get saved to a <strong>private GitHub Gist</strong> on your account.
             Load it back on any device by entering the same token + gist ID.<br/>
             <span style={{ color: 'var(--accent2)' }}>API keys &amp; your jailbreak prompt are NEVER synced — they stay only on this device.</span>
@@ -3481,8 +3720,8 @@ function SyncModal({ onClose }) {
 
           {provider === 'railway' && (
           <>
-          <div style={{ background: 'var(--surface2)', border: '1px solid var(--border2)', padding: '12px 16px', marginBottom: 20, fontSize: 11, color: 'var(--text2)', lineHeight: 1.8 }}>
-            <div style={{ fontWeight: 700, color: 'var(--text)', marginBottom: 6, fontSize: 10, letterSpacing: '0.1em' }}>HOW IT WORKS</div>
+          <div className="info-panel">
+            <div className="info-panel-title">HOW IT WORKS</div>
             Syncs to your own small sync server on Railway (see <code>server/</code> in the repo) backed by Postgres, instead of a GitHub gist.
             Same data, same token on every device.<br/>
             <span style={{ color: 'var(--accent2)' }}>API keys &amp; your jailbreak prompt are NEVER synced — they stay only on this device.</span>
@@ -3915,8 +4154,8 @@ function LorebookModal({ onClose }) {
           <button className="modal-close" onClick={onClose}>×</button>
         </div>
         <div className="modal-body">
-          <div style={{ background: 'var(--surface2)', border: '1px solid var(--border2)', padding: '12px 16px', marginBottom: 16, fontSize: 11, color: 'var(--text2)', lineHeight: 1.7 }}>
-            <div style={{ fontWeight: 700, color: 'var(--text)', marginBottom: 6, fontSize: 10, letterSpacing: '0.1em' }}>HOW IT WORKS</div>
+          <div className="info-panel">
+            <div className="info-panel-title">HOW IT WORKS</div>
             Scripts are like a smart assistant whispering relevant info to your character. Attach each script to <strong>all characters</strong> or <strong>specific ones</strong>.
             Two flavors: <strong>Lorebook</strong> — keyword entries with probability, inclusion groups, depth &amp; priority — or <strong>Advanced</strong> — raw JS
             that mutates the character's scenario/personality per message.

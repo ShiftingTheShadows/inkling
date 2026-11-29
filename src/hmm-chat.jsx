@@ -4,7 +4,9 @@ const { AppCtx, S, genId, estimateTokens, contextTokensFromMessages, modelContex
   assistReviewNext, assistReviewText, assistReviewCycle,
   assistScopeFromDraft, assistScopeSplice, assistTonePresets, assistToneHint,
   groupContinueSpeaker,
-  nextGroupSpeaker, parseDirectorChoice, normalizeGroupReplies, formatTime, renderMarkdown, renderChatMarkdown, charBg, charFg, callAI, buildSystemPrompt, summarizeMessages, compressImage, downloadCharJson, downloadCharPng, avatarPx, providerProfile, shouldAutoSummarize, utilitySettings, chatToMarkdown, chatToJson, chatToHtml } = window;
+  nextGroupSpeaker, parseDirectorChoice, normalizeGroupReplies, formatTime, renderMarkdown, renderChatMarkdown, charBg, charFg, callAI, buildSystemPrompt, summarizeMessages, compressImage, downloadCharJson, downloadCharPng, avatarPx, providerProfile, shouldAutoSummarize, utilitySettings, chatToMarkdown, chatToJson, chatToHtml,
+  sceneBeats, distillChatPrompt, normalizeDistilledFields, auditDriftPrompt, normalizeDriftFindings,
+  fragmentPrompt, fragmentSplice, fragmentToneHint, classifyAIError } = window;
 const { CharAvatar, Textbox } = window;
 
 function UserAvatar({ persona, size = 32 }) {
@@ -80,10 +82,47 @@ function Message({ msg, char, settings, isStreaming, isLatest, grouped, onDelete
   const hasBranches = msg.branches && msg.branches.length > 1;
 
   // Modern chat splits quoted dialogue and *actions* out of prose so the three
-  // read differently; legacy (and Win98) keeps one flat markdown column.
-  const renderBody = text => (settings?.uiStyle !== 'legacy' && settings?.theme !== 'win98' && settings?.chatSegments !== false)
-    ? renderChatMarkdown(text)
+  // read differently; legacy (and Win98) keeps one flat markdown column. While
+  // a reply streams, an as-yet-unclosed quote is already shown as speech so the
+  // paragraph never restyles under the reader when the closing quote arrives.
+  const bodyRenderer = text => (settings?.uiStyle !== 'legacy' && settings?.theme !== 'win98' && settings?.chatSegments !== false)
+    ? renderChatMarkdown(text, { streaming: isStreaming })
     : renderMarkdown(text);
+
+  // F6: rewrite only the selected span of this message. The result goes back
+  // into the same textarea, so the rest of the message stays untouched and the
+  // user still has to save it.
+  const [rewriteBusy, setRewriteBusy] = useState(null);
+  const [rewriteError, setRewriteError] = useState('');
+  const rewriteSelection = async tone => {
+    const ta = editRef.current;
+    if (!ta || rewriteBusy) return;
+    const s = ta.selectionStart, e = ta.selectionEnd;
+    if (s === e) { setRewriteError('Select the words you want rewritten first.'); return; }
+    setRewriteError('');
+    setRewriteBusy(tone);
+    try {
+      const { system, user } = fragmentPrompt({
+        char, persona: settings?.activePersona, text: editVal,
+        fragment: editVal.slice(s, e), tone,
+        style: settings?.assistStyleGuidelines ? `Style guidelines: ${settings.assistStyleGuidelines}` : '',
+      });
+      const out = await callAI(
+        [{ role: 'user', content: user }],
+        { name: 'Assistant', description: '', personality: '', scenario: '', firstMessage: '', exampleDialogues: '', systemPrompt: '' },
+        utilitySettings({ ...settings, temperature: 0.85 }), null, { system },
+      );
+      const cleaned = String(out || '').trim().replace(/^```[a-z]*\n?|```$/gi, '').trim();
+      if (!cleaned) throw new Error('The model came back empty.');
+      const next = fragmentSplice(editVal, s, e, cleaned);
+      setEditVal(next.value);
+      requestAnimationFrame(() => { const el = editRef.current; if (!el) return; el.focus(); el.setSelectionRange(next.start, next.end); });
+    } catch (err) {
+      setRewriteError(classifyAIError(err).message);
+    } finally {
+      setRewriteBusy(null);
+    }
+  };
 
   const handleCopy = async () => {
     try { await navigator.clipboard.writeText(textContent); } catch {}
@@ -111,7 +150,7 @@ function Message({ msg, char, settings, isStreaming, isLatest, grouped, onDelete
   };
 
   return (
-    <div className={`msg${isUser ? ' user' : ' assistant'}${isNarrator ? ' narrator' : ''}${msg.pinned ? ' pinned' : ''}${grouped ? ' grouped' : ''}`} data-msg-id={msg.id} onTouchStart={onTouchStart} onTouchEnd={onTouchEnd} style={isNarrator ? { borderLeft: '2px solid var(--warning)', paddingLeft: 10 } : msg.pinned ? { borderLeft: '2px solid var(--accent)' } : {}}>
+    <div className={`msg${isUser ? ' user' : ' assistant'}${isNarrator ? ' narrator' : ''}${msg.pinned ? ' pinned' : ''}${grouped ? ' grouped' : ''}`} data-msg-id={msg.id} onTouchStart={onTouchStart} onTouchEnd={onTouchEnd} style={isNarrator ? { borderLeft: '2px solid var(--warning)', paddingLeft: 10 } : msg.pinned ? { borderLeft: '2px solid var(--accent)' } : !isUser ? { '--voice': charFg(char.name) } : {}}>
       {grouped
         ? <div className="msg-gutter">{settings?.showTimestamps !== false ? formatTime(msg.timestamp) : ''}</div>
         : <div className="msg-avatar">
@@ -149,6 +188,17 @@ function Message({ msg, char, settings, isStreaming, isLatest, grouped, onDelete
               <button className="btn-secondary btn-sm" onClick={saveInPlace}>SAVE</button>
               <button className="btn-primary btn-sm" onClick={submitEdit}>SAVE &amp; RESEND</button>
             </div>
+            <div className="msg-rewrite-row">
+              <span className="msg-rewrite-label">REWRITE SELECTION ▸</span>
+              {[['shorten', 'SHORTER'], ['dialogue', 'MORE DIALOGUE'], ['plain', 'PLAINER'], ['punch', 'PUNCH UP']].map(([id, label]) => (
+                <button
+                  key={id} type="button" className="btn-secondary btn-sm"
+                  disabled={!!rewriteBusy} title={fragmentToneHint(id)}
+                  onClick={() => rewriteSelection(id)}
+                >{rewriteBusy === id ? '…' : label}</button>
+              ))}
+            </div>
+            {rewriteError && <div className="msg-rewrite-error">{rewriteError}</div>}
           </div>
         ) : msg.isSummary ? (
           <details style={{ border: '1px solid var(--border2)', background: 'var(--surface2)', padding: '7px 10px', margin: '2px 0' }}>
@@ -172,7 +222,7 @@ function Message({ msg, char, settings, isStreaming, isLatest, grouped, onDelete
           <div
             className="msg-content"
             dangerouslySetInnerHTML={{
-              __html: renderBody(textContent) + (isStreaming ? '<span class="cursor"></span>' : '')
+              __html: bodyRenderer(textContent) + (isStreaming ? '<span class="cursor"></span>' : '')
             }}
           />
         )}
@@ -206,6 +256,9 @@ function Message({ msg, char, settings, isStreaming, isLatest, grouped, onDelete
               </button>
             ) : (
               <>
+                <button className="msg-action-btn" onClick={startEdit} title="Edit in place (rewrite a span, keep the rest)">
+                  <svg width="11" height="11" viewBox="0 0 24 24" fill="none"><path d="M11 4H4C2.9 4 2 4.9 2 6V20C2 21.1 2.9 22 4 22H18C19.1 22 20 21.1 20 20V13" stroke="currentColor" strokeWidth="2" strokeLinecap="round"/><path d="M18.5 2.5C19.3 1.7 20.7 1.7 21.5 2.5C22.3 3.3 22.3 4.7 21.5 5.5L12 15L8 16L9 12L18.5 2.5Z" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"/></svg>
+                </button>
                 <button className="msg-action-btn" onClick={() => onRegen?.(msg.id)} title="Regenerate">
                   <svg width="11" height="11" viewBox="0 0 24 24" fill="none"><path d="M1 4V10H7" stroke="currentColor" strokeWidth="2" strokeLinecap="round"/><path d="M23 20V14H17" stroke="currentColor" strokeWidth="2" strokeLinecap="round"/><path d="M20.49 9A9 9 0 0 0 5.64 5.64L1 10M23 14L18.36 18.36A9 9 0 0 1 3.51 15" stroke="currentColor" strokeWidth="2" strokeLinecap="round"/></svg>
                 </button>
@@ -322,7 +375,7 @@ function WelcomeScreen({ chars, onNewChar, onImport, onSelectChar }) {
             <p className="welcome-sub" style={{ marginBottom: 0, lineHeight: 1.6 }}>Unrestricted AI roleplay. Your characters, your rules.</p>
           </div>
         </div>
-        <div style={{ fontSize: 10, color: 'var(--text3)', letterSpacing: '0.08em', marginBottom: 20 }}>
+        <div className="welcome-meta">
           {chars.length} CHARACTER{chars.length !== 1 ? 'S' : ''} · {chars.filter(c => c.favorite).length} FAV · {totalMsgs.toLocaleString()} MESSAGES
         </div>
         <div className="welcome-actions" style={{ justifyContent: 'flex-start', marginBottom: 32 }}>
@@ -331,45 +384,35 @@ function WelcomeScreen({ chars, onNewChar, onImport, onSelectChar }) {
         </div>
 
         {chars.length === 0 && (
-          <div style={{ border: '1px dashed var(--border3)', padding: '36px 24px', textAlign: 'center', color: 'var(--text3)', fontSize: 11, lineHeight: 1.9 }}>
-            No characters yet.<br/>Create one from scratch or drop in a TavernAI / SillyTavern PNG card.
+          <div className="welcome-empty">
+            <div className="welcome-empty-title">No characters yet.</div>
+            <div>Create one from scratch or drop in a TavernAI / SillyTavern PNG card.</div>
           </div>
         )}
 
         {recent.length > 0 && (
           <div>
-            <div style={{ fontSize: 9, fontWeight: 700, letterSpacing: '0.18em', color: 'var(--text3)', marginBottom: 10, textAlign: 'left' }}>CONTINUE WHERE YOU LEFT OFF</div>
-            <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+            <div className="welcome-eyebrow">CONTINUE WHERE YOU LEFT OFF</div>
+            <div className="welcome-recent">
               {recent.map(c => {
                 const m = meta[c.id] || {};
                 const preview = String(m.preview || '').replace(/\*/g, '').replace(/\s+/g, ' ').trim().slice(0, 72);
                 const lastAuthor = m.lastRole === 'user' ? 'You' : c.name;
                 const when = c.updatedAt ? formatDate(c.updatedAt) : '';
                 return (
-                  <div
-                    key={c.id}
-                    onClick={() => onSelectChar(c.id)}
-                    style={{
-                      display: 'flex', alignItems: 'center', gap: 12, padding: '10px 14px',
-                      background: 'var(--surface)', border: '1px solid var(--border2)',
-                      cursor: 'pointer', textAlign: 'left', transition: 'border-color 0.1s',
-                      borderLeft: '2px solid var(--border2)',
-                    }}
-                    onMouseEnter={e => { e.currentTarget.style.borderLeftColor = 'var(--accent)'; e.currentTarget.style.borderColor = 'var(--border3)'; }}
-                    onMouseLeave={e => { e.currentTarget.style.borderLeftColor = 'var(--border2)'; e.currentTarget.style.borderColor = 'var(--border2)'; }}
-                  >
+                  <div key={c.id} className="welcome-recent-row" onClick={() => onSelectChar(c.id)}>
                     <CharAvatar char={c} size={38} />
-                    <div style={{ flex: 1, minWidth: 0 }}>
-                      <div style={{ display: 'flex', alignItems: 'baseline', gap: 8, marginBottom: 2 }}>
-                        <span style={{ fontSize: 12, fontWeight: 600, color: 'var(--text)' }}>{c.name}</span>
-                        <span style={{ fontSize: 10, color: 'var(--text3)' }}>{when}</span>
-                        <span style={{ fontSize: 9, color: 'var(--text3)', marginLeft: 'auto', whiteSpace: 'nowrap' }}>{countFor(c.id)} msgs</span>
+                    <div className="welcome-recent-main">
+                      <div className="welcome-recent-top">
+                        <span className="welcome-recent-name">{c.name}</span>
+                        <span className="welcome-recent-when">{when}</span>
+                        <span className="welcome-recent-count">{countFor(c.id)} msgs</span>
                       </div>
-                      <div style={{ fontSize: 11, color: 'var(--text3)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                        <span style={{ color: 'var(--text2)', marginRight: 4 }}>{lastAuthor}:</span>{preview || '—'}
+                      <div className="welcome-recent-preview">
+                        <span className="welcome-recent-author">{lastAuthor}:</span>{preview || '—'}
                       </div>
                     </div>
-                    <div style={{ color: 'var(--text3)', fontSize: 14, flexShrink: 0 }}>›</div>
+                    <div className="welcome-recent-arrow">›</div>
                   </div>
                 );
               })}
@@ -379,28 +422,17 @@ function WelcomeScreen({ chars, onNewChar, onImport, onSelectChar }) {
 
         {chars.length > 0 && (
           <div style={{ marginTop: 28 }}>
-            <div style={{ fontSize: 9, fontWeight: 700, letterSpacing: '0.18em', color: 'var(--text3)', marginBottom: 10 }}>ALL CHARACTERS</div>
-            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(140px, 1fr))', gap: 8 }}>
+            <div className="welcome-eyebrow">ALL CHARACTERS</div>
+            <div className="welcome-grid">
               {chars.map(c => {
                 const count = countFor(c.id);
                 return (
-                  <div
-                    key={c.id}
-                    onClick={() => onSelectChar(c.id)}
-                    style={{
-                      display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 8,
-                      padding: '16px 10px 12px', background: 'var(--surface)',
-                      border: '1px solid var(--border2)', cursor: 'pointer',
-                      textAlign: 'center', transition: 'border-color 0.1s, background 0.1s', position: 'relative',
-                    }}
-                    onMouseEnter={e => { e.currentTarget.style.borderColor = 'var(--accent)'; e.currentTarget.style.background = 'var(--surface2)'; }}
-                    onMouseLeave={e => { e.currentTarget.style.borderColor = 'var(--border2)'; e.currentTarget.style.background = 'var(--surface)'; }}
-                  >
-                    {c.favorite && <span style={{ position: 'absolute', top: 4, right: 6, color: 'var(--warning)', fontSize: 11 }}>★</span>}
+                  <div key={c.id} className="welcome-tile" onClick={() => onSelectChar(c.id)}>
+                    {c.favorite && <span className="welcome-tile-star">★</span>}
                     <CharAvatar char={c} size={56} />
-                    <div style={{ minWidth: 0, width: '100%' }}>
-                      <div style={{ fontSize: 12, fontWeight: 600, color: 'var(--text)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{c.name}</div>
-                      <div style={{ fontSize: 9, color: 'var(--text3)', marginTop: 3, letterSpacing: '0.06em' }}>
+                    <div className="welcome-tile-text">
+                      <div className="welcome-tile-name">{c.name}</div>
+                      <div className="welcome-tile-meta">
                         {count > 0 ? `${count} MSG${count !== 1 ? 'S' : ''}` : (c.tags?.[0] || 'NEW').toUpperCase().slice(0, 14)}
                       </div>
                     </div>
@@ -593,6 +625,13 @@ function ChatView() {
   const [assistDir, setAssistDir] = useState('');
   const [assistLen, setAssistLen] = useState('medium');
   const [assistTone, setAssistTone] = useState('');
+  // F3: a beat preview for the draft, F7: the scene map, F5: card-from-chat,
+  // F2: the voice drift check. All four are chat-side and throwaway, so they
+  // live here rather than in a global modal.
+  const [showBeats, setShowBeats] = useState(false);
+  const [sceneMapOpen, setSceneMapOpen] = useState(false);
+  const [distill, setDistill] = useState(null); // {busy,error,fields}
+  const [voiceCheck, setVoiceCheck] = useState(null); // {busy,error,findings}
   const personas = ctx.personas;
   // `activePersona` above already resolves to this chat's persona.
 
@@ -1391,6 +1430,77 @@ function ChatView() {
     }
   };
 
+  // F3: the two marks the beat renderer actually reads — smart quotes for
+  // speech and *asterisks* for an action — one tap away instead of typed.
+  const fmtSay = () => {
+    const ta = inputRef.current;
+    if (!ta) return;
+    const val = ta.value, s = ta.selectionStart, e = ta.selectionEnd;
+    const sel = val.slice(s, e) || 'what are you doing here?';
+    const next = val.slice(0, s) + '“' + sel + '”' + val.slice(e);
+    applyToInput(next, s + 1, s + 1 + sel.length);
+  };
+  const fmtBeat = () => fmtWrap('*', 'she looks away');
+
+  // ── Chat-side tools (F2, F5, F7) ─────────────────────────────
+  const textOf = m => typeof m.content === 'string'
+    ? m.content
+    : Array.isArray(m.content) ? (m.content.find?.(c => c && c.type === 'text')?.text || '') : '';
+  const jumpToMessage = id => {
+    const el = document.querySelector(`[data-msg-id="${id}"]`);
+    if (!el) return;
+    el.scrollIntoView({ block: 'center', behavior: 'smooth' });
+    el.style.outline = '2px solid var(--accent)';
+    setTimeout(() => { el.style.outline = ''; }, 1500);
+    setSceneMapOpen(false);
+  };
+  const sceneList = sceneBeats(messages);
+
+  const runDistill = async () => {
+    if (distill?.busy) return;
+    if (messages.length < 4) { ctx.addToast('Play a few turns first — there is nothing to distill yet', 'warning'); return; }
+    setDistill({ busy: true, error: '', fields: {} });
+    try {
+      const { system, user, fields } = distillChatPrompt({ char, persona: activePersona, messages });
+      const out = await callAI([{ role: 'user', content: user }],
+        { name: 'Distiller', description: '', personality: '', scenario: '', firstMessage: '', exampleDialogues: '', systemPrompt: '' },
+        utilitySettings({ ...settings, temperature: 0.7 }), null, { structured: true, system });
+      const txt = String(out || '').replace(/```(?:json)?/gi, '').trim();
+      const a = txt.indexOf('{'), b = txt.lastIndexOf('}');
+      const parsed = JSON.parse(a >= 0 && b > a ? txt.slice(a, b + 1) : txt);
+      const got = normalizeDistilledFields(parsed, fields);
+      if (!Object.keys(got).length) throw new Error('Nothing usable came back — play a little more, then retry.');
+      setDistill({ busy: false, error: '', fields: got });
+    } catch (e) {
+      setDistill({ busy: false, error: classifyAIError(e).message, fields: {} });
+    }
+  };
+  const applyDistilled = key => {
+    const value = distill?.fields?.[key];
+    if (!value) return;
+    ctx.setChars(prev => {
+      const next = prev.map(c => c.id === char.id ? { ...c, [key]: value, updatedAt: new Date().toISOString() } : c);
+      S.saveChars(next); return next;
+    });
+    ctx.setCurrentChar(prev => ({ ...prev, [key]: value }));
+    setDistill(d => d ? { ...d, fields: { ...d.fields, [key]: '' } } : d);
+    ctx.addToast(`${key} updated from this chat`, 'success');
+  };
+
+  const runVoiceCheck = async () => {
+    if (voiceCheck?.busy) return;
+    setVoiceCheck({ busy: true, error: '', findings: [] });
+    try {
+      const { system, user } = auditDriftPrompt({ char, persona: activePersona, messages });
+      const out = await callAI([{ role: 'user', content: user }],
+        { name: 'Continuity', description: '', personality: '', scenario: '', firstMessage: '', exampleDialogues: '', systemPrompt: '' },
+        utilitySettings({ ...settings, temperature: 0.4 }), null, { structured: true, system });
+      setVoiceCheck({ busy: false, error: '', findings: normalizeDriftFindings(out) });
+    } catch (e) {
+      setVoiceCheck({ busy: false, error: classifyAIError(e).message, findings: [] });
+    }
+  };
+
   const iconBtn = (title, active, danger, onClick, icon) => (
     <button key={title} className={`btn-icon${active ? ' active' : ''}${danger ? ' danger' : ''}`} onClick={onClick} title={title}>{icon}</button>
   );
@@ -1447,6 +1557,15 @@ function ChatView() {
                   {headerMenuItem('Present Mode',
                     <svg width="14" height="14" viewBox="0 0 24 24" fill="none"><rect x="2" y="4" width="20" height="16" stroke="currentColor" strokeWidth="2"/><path d="M10 9L15 12L10 15V9Z" fill="currentColor"/></svg>,
                     () => setPresent(true))}
+                  {headerMenuItem('Scene Map',
+                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none"><path d="M4 6H20M4 12H14M4 18H20" stroke="currentColor" strokeWidth="2" strokeLinecap="round"/><circle cx="18.5" cy="12" r="1.6" fill="currentColor"/></svg>,
+                    () => setSceneMapOpen(true))}
+                  {!char.isGroup && headerMenuItem('Distill Chat Into Card',
+                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none"><path d="M12 3V15M12 15L8 11M12 15L16 11" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"/><path d="M4 17V20C4 21.1 4.9 22 6 22H18C19.1 22 20 21.1 20 20V17" stroke="currentColor" strokeWidth="2" strokeLinecap="round"/></svg>,
+                    () => { setDistill({ busy: false, error: '', fields: {} }); runDistill(); })}
+                  {!char.isGroup && headerMenuItem('Check Character Voice',
+                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none"><path d="M12 2L20 6V12C20 17 16.4 20.7 12 22C7.6 20.7 4 17 4 12V6L12 2Z" stroke="currentColor" strokeWidth="2" strokeLinejoin="round"/><path d="M9 12L11 14L15 10" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"/></svg>,
+                    () => { setVoiceCheck({ busy: false, error: '', findings: [] }); runVoiceCheck(); })}
                   {headerMenuItem('Variations Panel',
                     <svg width="14" height="14" viewBox="0 0 24 24" fill="none"><rect x="2" y="3" width="20" height="18" stroke="currentColor" strokeWidth="2"/><path d="M8 3V21M16 3V21" stroke="currentColor" strokeWidth="2"/></svg>,
                     () => setShowVarPanel(v => !v))}
@@ -1569,6 +1688,91 @@ function ChatView() {
           <VariationsPanel messages={messages} char={char} settings={settings} onClose={() => setShowVarPanel(false)} onUse={useVariation} addToast={ctx.addToast} />
         )}
       </div>
+
+      {/* F7: scene map — one entry per spoken beat and scene break */}
+      {sceneMapOpen && (
+        <div className="modal-overlay" onClick={e => e.target === e.currentTarget && setSceneMapOpen(false)}>
+          <div className="modal" style={{ maxWidth: 580, width: '92vw' }} role="dialog" aria-modal="true" aria-label="Scene map">
+            <div className="modal-header">
+              <span className="modal-title">SCENE MAP</span>
+              <button className="modal-close" onClick={() => setSceneMapOpen(false)}>×</button>
+            </div>
+            <div className="modal-body chat-tool-body">
+              {sceneList.length === 0 && <div className="chat-tool-muted">No spoken beats yet — the map fills in as the scene is played.</div>}
+              {sceneList.map((b, i) => (
+                <button key={`${b.msgId}-${i}`} type="button" className="scene-row" onClick={() => jumpToMessage(b.msgId)}>
+                  <span className="scene-kind">{b.kind === 'break' ? '—' : '“'}</span>
+                  <span className="scene-text">{b.kind === 'break' ? 'scene break' : b.text}</span>
+                  {(b.who || (b.charId ? memberName(b.charId) : '')) && <span className="scene-who">{b.who || memberName(b.charId)}</span>}
+                </button>
+              ))}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* F5: turn the played scene back into card text */}
+      {distill && (
+        <div className="modal-overlay" onClick={e => e.target === e.currentTarget && setDistill(null)}>
+          <div className="modal" style={{ maxWidth: 620, width: '92vw' }} role="dialog" aria-modal="true" aria-label="Card from chat">
+            <div className="modal-header">
+              <span className="modal-title">CARD FROM THIS CHAT</span>
+              <button className="modal-close" onClick={() => setDistill(null)}>×</button>
+            </div>
+            <div className="modal-body chat-tool-body">
+              <div className="chat-tool-muted">Write this scene back into the card, so it plays the way it has been playing.</div>
+              {distill.busy && <div className="chat-tool-muted">Reading the scene…</div>}
+              {distill.error && (
+                <div className="chat-tool-error">
+                  <span>{distill.error}</span>
+                  <button className="btn-secondary btn-sm" onClick={runDistill}>RETRY</button>
+                </div>
+              )}
+              {Object.entries(distill.fields || {}).filter(([, v]) => v).map(([k, v]) => (
+                <div key={k} className="chat-tool-block">
+                  <div className="chat-tool-label">{k.replace(/([A-Z])/g, ' $1').toUpperCase()}</div>
+                  <textarea className="form-textarea" rows={4} readOnly value={v} />
+                  <button className="btn-primary btn-sm" onClick={() => applyDistilled(k)}>APPLY TO CARD</button>
+                </div>
+              ))}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* F2: voice drift check */}
+      {voiceCheck && (
+        <div className="modal-overlay" onClick={e => e.target === e.currentTarget && setVoiceCheck(null)}>
+          <div className="modal" style={{ maxWidth: 580, width: '92vw' }} role="dialog" aria-modal="true" aria-label="Voice check">
+            <div className="modal-header">
+              <span className="modal-title">VOICE CHECK</span>
+              <button className="modal-close" onClick={() => setVoiceCheck(null)}>×</button>
+            </div>
+            <div className="modal-body chat-tool-body">
+              <div className="chat-tool-muted">Reads the last beat of the scene against {char.name}'s card.</div>
+              {voiceCheck.busy && <div className="chat-tool-muted">Checking the scene…</div>}
+              {voiceCheck.error && (
+                <div className="chat-tool-error">
+                  <span>{voiceCheck.error}</span>
+                  <button className="btn-secondary btn-sm" onClick={runVoiceCheck}>RETRY</button>
+                </div>
+              )}
+              {!voiceCheck.busy && !voiceCheck.error && voiceCheck.findings.length === 0 && (
+                <div className="chat-tool-muted">No drift found — the voice holds.</div>
+              )}
+              {voiceCheck.findings.map((f, i) => (
+                <div key={i} className="chat-tool-found">
+                  <span className={`chat-tool-sev ${f.severity}`}>{f.severity.toUpperCase()}</span>
+                  <div>
+                    <div>{f.problem}</div>
+                    {f.quote && <div className="chat-tool-quote">{f.quote}</div>}
+                  </div>
+                </div>
+              ))}
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Input */}
       <div className="input-area"
@@ -1706,6 +1910,14 @@ function ChatView() {
             </div>
           </div>
         )}
+        {/* F3: how the draft will read once sent — the same beat renderer, so
+            a wall of text that will split into speech and action shows up now. */}
+        {showBeats && inputVal.trim() && (
+          <div className="composer-beats" aria-label="Draft beat preview">
+            <div className="composer-beats-label">BEAT PREVIEW</div>
+            <div className="composer-beats-body" dangerouslySetInnerHTML={{ __html: renderChatMarkdown(inputVal) }} />
+          </div>
+        )}
         {/* Formatting toolbar */}
         <div className="fmt-bar">
           <button type="button" className="fmt-btn" title="Bold (**text**)" onClick={() => fmtWrap('**', 'bold')}>
@@ -1713,6 +1925,15 @@ function ChatView() {
           </button>
           <button type="button" className="fmt-btn" title="Italic (*text*)" onClick={() => fmtWrap('*', 'italic')}>
             <span style={{ fontStyle: 'italic', fontFamily: 'Georgia, serif' }}>I</span>
+          </button>
+          <button type="button" className="fmt-btn" title="Say it — wrap the selection in dialogue quotes" onClick={fmtSay}>
+            <span style={{ fontSize: 12, fontWeight: 700 }}>“”</span>
+          </button>
+          <button type="button" className="fmt-btn" title="An action beat (*she looks away*)" onClick={fmtBeat}>
+            <span style={{ fontStyle: 'italic', fontSize: 12, fontWeight: 700 }}>*a*</span>
+          </button>
+          <button type="button" className={`fmt-btn${showBeats ? ' active' : ''}`} title="Preview how this draft reads as dialogue, action and prose" onClick={() => setShowBeats(v => !v)}>
+            <span style={{ fontSize: 12 }}>◑</span>
           </button>
           <button type="button" className="fmt-btn" title="Underline (__text__)" onClick={() => fmtWrap('__', 'underline')}>
             <span style={{ textDecoration: 'underline', textUnderlineOffset: 2 }}>U</span>
