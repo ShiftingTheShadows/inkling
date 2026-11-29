@@ -9,7 +9,7 @@ Effort tags: **S** ≈ under an hour, **M** ≈ an afternoon, **L** ≈ a day or
 > **Status:** D24, D27, A3, F35, D25, A4, A1, A2, A5, A6, A7, B9, B10, B11, B12,
 > A8, B13, B14, B15, B16, B17, B18, C19, C20, C21, C22, C23, D26, D28, D29, D30, E31, E32, E33, E34,
 > F36, F37, F38, F39, F40, F41, F42, F43 and F44 are implemented; batch G below is the
-> follow-up pass, where G1–G9 and G16–G19 are implemented and G7, G8, G10–G15 are open — see
+> follow-up pass, where G1–G9 and G16–G19 are implemented and G8, G10–G15 are open — see
 > [plans/2026-11-17-data-safety-three.md](superpowers/plans/2026-11-17-data-safety-three.md).
 > D29's three product decisions were answered before it was built; the chosen paths are
 > recorded in its entry, so they are not open questions.
@@ -317,9 +317,22 @@ user had typed.
   now runs through `callAI`'s SSE path into the assist sidebar, so the suggestion is visible
   while it is being written, and **■ STOP** aborts the request and hands the partial text to the
   same review the finished one would get. *(M)*
-- **G7.** **Context inspector.** Show the built system prompt, message count and an input
-  token estimate before sending, with a shortcut into the summarizer; say plainly when the
-  provider did not report usage. *(M)*
+- **G7 — done.** **Context inspector.** The context bar is now a button (and More actions has
+  the entry) that opens a card with the next send measured before it happens: the message
+  count and their estimated tokens, the built system prompt with its character and token
+  counts, the estimated input total and the share of the resolved window it takes, then the
+  prompt itself in full, scrollable and copyable. `contextInspector` adds the system prompt to
+  `estimateContextTokens` and reads `contextTokensFromMessages` for the reported figure, so the
+  card can say which it is: a green **✓ The last reply reported N tokens from the provider…**
+  when a turn carried usage, or an amber **≈ No reply has reported usage yet, so these counts
+  are estimated…** when it did not — a zero that looked like a measurement was the thing to
+  avoid. **SUMMARIZE CONTEXT** closes the card and runs the existing summarizer, disabled with
+  the reason (“needs at least 8 messages”) until there is enough to fold, and **PROVIDER &
+  MODEL** goes straight to Settings. Pinned by `test/context-inspector.test.js` (30 assertions:
+  the arithmetic, both notes, the summarizer threshold, the null-not-zero reported figure and
+  the wiring) and checked in the preview both ways: with no usage it read 3 messages / 137
+  estimated tokens / 1% of 16,000 and the amber note; after a message carried usage it read
+  the green “reported 1,280 tokens” note. *(M)*
 - **G8.** **Per-character assist style and remembered options.** `assistStyleGuidelines`
   is global; let a character override it and remember the last length/direction per chat. *(S)*
 - **G9 — done.** **Assist failure honesty.** A failed assist used to be one
@@ -421,11 +434,10 @@ user had typed.
 Everything marked done above is shipped; this list is only the open items, in the order they
 should be tackled.
 
-1. **G7** — context inspector (M)
-3. **G12** — shortcut sheet and action palette (M)
-4. **G8** — per-character assist style (S)
-5. **G13** — settings search (M)
-6. **G14** — mobile layout pass (M)
-7. **G15** — avatar crop and fallback (S)
-8. **G10** — field-scoped character generation (M)
-9. **G11** — virtualized transcript (L)
+1. **G12** — shortcut sheet and action palette (M)
+2. **G8** — per-character assist style (S)
+3. **G13** — settings search (M)
+4. **G14** — mobile layout pass (M)
+5. **G15** — avatar crop and fallback (S)
+6. **G10** — field-scoped character generation (M)
+7. **G11** — virtualized transcript (L)

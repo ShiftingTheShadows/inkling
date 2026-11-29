@@ -698,6 +698,7 @@ const CHANGELOG = [
     version: '2026-11-29',
     date: 'Nov 29, 2026',
     items: [
+      'New: a context inspector shows what the next message will actually send — the built system prompt in full (copyable), the message count, the estimated input tokens and the share of the window they take — from the context bar, or from More actions. It says plainly whether the figure is provider-reported or estimated, states so when no reply has reported usage yet, and puts SUMMARIZE CONTEXT one button away when there is something worth folding.',
       'New: the newest reply can be retold without losing it. Open the vary menu on a reply for REWRITE, PUNCH UP, SHORTER, LONGER or NARRATE, read the change as a word diff in the assist sidebar, and ADD VARIATION to keep it — the original stays on the swipe arrows, so ‹ 1/2 › takes you back. A variation retells the same beats and dialogue and never invents new events.',
       'Fixed: a failed AI assist no longer pretends to be a suggestion. A refused key, a rate limit, a missing model and an unreachable endpoint each name themselves and say what to do about it, with RETRY for the two kinds that a second attempt can fix — it re-sends the request exactly as it failed — and a shortcut into Settings for a key or model problem. The same honesty now covers the message rewrite, the character assistant, field distillation, the voice check, the story recap, card audits, character generation and the summarizer: an error paragraph can no longer land in a field, a diff or a summary as if the model had written it. An ordinary chat reply still keeps its error bubble.',
       'Fixed: GitHub Gist sync tells you what actually went wrong. A 401 now says the token is invalid, expired or was revoked — including GitHub revoking one by itself when secret scanning finds it in a gist — a 403 separates a missing Gists permission from a rate limit, a 404 points at the gist ID and the account the token belongs to, and a backup that was written but could not be read back is no longer reported as “corrupted”. Files over GitHub\'s 1 MB API window are read through their raw copy, with a real explanation when that fails.',
@@ -1121,6 +1122,45 @@ function resolveContextLength({ override, model, catalog, fallback = DEFAULT_CON
   for (const [re, len] of KNOWN_CONTEXT_LENGTHS) if (re.test(key)) return len;
   return fallback;
 }
+
+/* CONTEXT-INSPECTOR-START */
+// G7: before the next send, show what the model will be handed and how much of
+// the window it takes. The bar only knows the transcript; this adds the built
+// system prompt, and says plainly whether the number is the provider's or an
+// estimate — a made-up "exact" figure is worse than an honest guess.
+function contextInspector({ system = '', messages = [], contextLength = DEFAULT_CONTEXT_LENGTH } = {}) {
+  const list = Array.isArray(messages) ? messages : [];
+  const window = Number(contextLength) > 0 ? Number(contextLength) : DEFAULT_CONTEXT_LENGTH;
+  const systemText = String(system || '');
+  const systemTokens = Math.ceil(systemText.length / 4);
+  const messageTokens = estimateContextTokens(list);
+  const totalTokens = systemTokens + messageTokens;
+  const usage = contextTokensFromMessages(list);
+  return {
+    system: systemText,
+    systemChars: systemText.length,
+    systemTokens,
+    messageCount: list.length,
+    messageTokens,
+    totalTokens,
+    window,
+    pct: Math.min(100, (totalTokens / window) * 100),
+    reported: usage.exact,
+    reportedTokens: usage.exact ? usage.tokens : 0,
+    note: usage.exact
+      ? `The last reply reported ${usage.tokens.toLocaleString()} tokens from the provider; the input figure below adds the system prompt and is estimated from text.`
+      : 'No reply has reported usage yet, so these counts are estimated at about four characters per token.',
+    canSummarize: list.length >= 8,
+  };
+}
+
+// The tokens a turn has actually cost, or `null` when the provider stayed
+// silent — the modal prints that rather than a zero that looks like a measure.
+function contextReportedTokens(messages) {
+  const info = contextTokensFromMessages(messages);
+  return info.exact ? info.tokens : null;
+}
+/* CONTEXT-INSPECTOR-END */
 
 function contextMeter(messages, contextLength) {
   const info = contextTokensFromMessages(messages);
@@ -4724,6 +4764,7 @@ Object.assign(window, {
   chatToMarkdown, chatToJson, chatToHtml, chatExportRows, trashExpired,
   parseOpenAIUsage, parseAnthropicUsage, mergeUsage, contextTokensFromMessages,
   resolveContextLength, contextMeter, modelContextLength,
+  contextInspector, contextReportedTokens,
   nextGroupSpeaker, parseDirectorChoice, normalizeGroupReplies,
   detectFontFormat, validateTextboxFont, isMonospaceMetrics, textboxFontMaxBytes,
   applyTextboxFont, textboxFontMetrics, TEXTBOX_FONT_MAX_BYTES,

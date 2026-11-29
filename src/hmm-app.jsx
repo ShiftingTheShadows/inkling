@@ -2,7 +2,7 @@
 const { useState, useEffect, useCallback } = React;
 const { AppCtx, S, genId, GistSync, RailwaySync, SyncCrypto, CHANGELOG, providerProfile } = window;
 const { Sidebar, WelcomeScreen, ChatView, FoldersPage, McpSetupModal, LocalModelsModal } = window;
-const { ToastStack, CommandPalette, SettingsModal, CharEditorModal, GroupEditorModal, ImportModal, HistoryModal, PersonasModal, SyncModal, LorebookModal, ChangelogModal } = window;
+const { ToastStack, CommandPalette, SettingsModal, CharEditorModal, GroupEditorModal, ImportModal, HistoryModal, PersonasModal, SyncModal, LorebookModal, ChangelogModal, ContextInspectorModal } = window;
 
 // Persistent warning when a storage write fails. A toast would vanish before
 // the user acts on it, and the whole point is that data may not be saved.
@@ -520,6 +520,7 @@ function App() {
       {modal?.type === 'changelog'   && <ChangelogModal onClose={closeModal} />}
       {modal?.type === 'mcp-setup'   && <McpSetupModal onClose={closeModal} />}
       {modal?.type === 'local-models' && <LocalModelsModal onClose={closeModal} />}
+      {modal?.type === 'context'   && <ContextInspectorModal data={modal.data} onClose={closeModal} />}
       {modal?.type === 'history' && currentChar && (
         <HistoryModal char={currentChar} onRestore={restoreHistory} onClose={closeModal} />
       )}

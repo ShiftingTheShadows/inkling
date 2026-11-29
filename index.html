@@ -750,7 +750,9 @@ img.assist-ref-avatar { display: inline-block; }
 .hdr-menu-sep { height: 1px; background: var(--border2); margin: 4px 6px; }
 .chat-name { font-size: 13px; font-weight: 600; color: var(--text); }
 .chat-status { font-size: 10px; color: var(--accent); letter-spacing: 0.04em; }
-.context-bar { height: 2px; background: var(--border); flex-shrink: 0; }
+.context-bar { height: 2px; background: var(--border); flex-shrink: 0; cursor: pointer; }
+.context-bar:hover { background: var(--accent3); }
+.context-bar:focus-visible { outline: none; box-shadow: 0 0 0 2px var(--accent3); }
 .context-fill { height: 100%; background: var(--accent3); transition: width 0.5s ease, background 0.3s; }
 .context-fill.warn { background: var(--warning); }
 .context-fill.crit { background: var(--danger); }
@@ -1103,6 +1105,20 @@ body.ui-modern .chat-header img { border-radius: 11px; }
 body.ui-modern .chat-name { font-size: 14px; font-weight: 700; }
 body.ui-modern .chat-status { font-size: 10px; opacity: 0.85; }
 body.ui-modern .context-bar { height: 3px; background: transparent; }
+
+/* G7 — the context inspector card */
+.ctx-inspect-stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(120px, 1fr)); gap: 8px; margin-bottom: 12px; }
+.ctx-inspect-stat { display: flex; flex-direction: column; gap: 2px; padding: 10px 12px; background: var(--surface2); border: 1px solid var(--border2); }
+.ctx-inspect-label { font-size: 9px; letter-spacing: 0.1em; color: var(--text3); }
+.ctx-inspect-value { font-size: 18px; font-weight: 700; color: var(--text); font-variant-numeric: tabular-nums; }
+.ctx-inspect-sub { font-size: 10px; color: var(--text3); }
+.ctx-inspect-note { font-size: 11px; line-height: 1.5; color: var(--text2); padding: 8px 10px; border-left: 2px solid var(--accent2); background: color-mix(in oklab, var(--accent2) 8%, transparent); margin-bottom: 14px; }
+.ctx-inspect-note.estimate { border-left-color: var(--warning); background: color-mix(in oklab, var(--warning) 8%, transparent); color: var(--text2); }
+.ctx-inspect-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 9px; letter-spacing: 0.1em; color: var(--text3); margin-bottom: 6px; }
+.ctx-inspect-system { max-height: 42vh; overflow: auto; margin: 0; padding: 10px 12px; background: var(--bg); border: 1px solid var(--border2); color: var(--text2); font-family: var(--font); font-size: 11.5px; line-height: 1.55; white-space: pre-wrap; word-break: break-word; }
+body.ui-modern .ctx-inspect-stat { border-radius: 10px; border-color: var(--ui-line); }
+body.ui-modern .ctx-inspect-note { border-radius: 8px; }
+body.ui-modern .ctx-inspect-system { border-radius: 10px; border-color: var(--ui-line); }
 body.ui-modern .context-fill { border-radius: 999px; background: linear-gradient(90deg, var(--accent3), var(--accent)); }
 body.ui-modern .hdr-menu { border-radius: 12px; padding: 6px; border-color: color-mix(in oklab, var(--border3) 65%, transparent); }
 body.ui-modern .hdr-menu-item { border-radius: 8px; }

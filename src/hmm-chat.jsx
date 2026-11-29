@@ -1,6 +1,6 @@
 // hmm-chat.jsx — Chat view, messages, input
 const { useState, useContext, useEffect, useRef, useCallback } = React;
-const { AppCtx, S, genId, estimateTokens, contextTokensFromMessages, modelContextLength,
+const { AppCtx, S, genId, estimateTokens, contextTokensFromMessages, modelContextLength, contextInspector,
   assistReviewNext, assistReviewText, assistReviewCycle,
   assistScopeFromDraft, assistScopeSplice, assistTonePresets, assistToneHint,
   assistDiff, assistDiffStats, assistCleanText, assistStreamText,
@@ -1254,6 +1254,20 @@ function ChatView() {
     ctx.addToast(`${res.restored} message${res.restored === 1 ? '' : 's'} restored`, 'success');
   };
 
+  // G7: what the next send will actually contain — the built system prompt, the
+  // transcript size and the window — before it is sent, with the summarizer one
+  // button away because that is what an over-full window needs.
+  const openContextInspector = () => {
+    const system = char.isGroup
+      ? groupSystem(members?.[0] || char, messages)
+      : buildSystemPrompt(char, settings, messages);
+    ctx.openModal('context', {
+      name: char.name,
+      info: contextInspector({ system, messages, contextLength: modelContextLength(settings) }),
+      onSummarize: () => { ctx.closeModal(); setTimeout(() => summarizeContext(), 0); },
+    });
+  };
+
   // B10: at ~75% of the context window, fold the oldest turns into a summary on
   // its own. The guard is the history length: one attempt per length, so a
   // successful summary is never repeated and a failed one is retried only once
@@ -1934,6 +1948,9 @@ const LENGTH_HINTS = {
                   {headerMenuItem('Present Mode',
                     <svg width="14" height="14" viewBox="0 0 24 24" fill="none"><rect x="2" y="4" width="20" height="16" stroke="currentColor" strokeWidth="2"/><path d="M10 9L15 12L10 15V9Z" fill="currentColor"/></svg>,
                     () => setPresent(true))}
+                  {headerMenuItem('Context Inspector',
+                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none"><path d="M12 3C7 3 3 5 3 7.5V16.5C3 19 7 21 12 21C17 21 21 19 21 16.5V7.5C21 5 17 3 12 3Z" stroke="currentColor" strokeWidth="2"/><path d="M3 7.5C3 10 7 12 12 12C17 12 21 10 21 7.5" stroke="currentColor" strokeWidth="2"/><path d="M3 12C3 14.5 7 16.5 12 16.5C17 16.5 21 14.5 21 12" stroke="currentColor" strokeWidth="1.5"/></svg>,
+                    openContextInspector)}
                   {headerMenuItem(`Facts & Continuity${facts.length ? ` (${facts.length})` : ''}`,
                     <svg width="14" height="14" viewBox="0 0 24 24" fill="none"><path d="M5 4H16L19 7V20H5V4Z" stroke="currentColor" strokeWidth="2" strokeLinejoin="round"/><path d="M8 9H16M8 13H16M8 17H12" stroke="currentColor" strokeWidth="2" strokeLinecap="round"/></svg>,
                     () => setFactsOpen(true))}
@@ -2004,8 +2021,10 @@ const LENGTH_HINTS = {
         </div>
       </div>
 
-      {/* Context bar */}
-      <div className="context-bar">
+      {/* G7: the bar is the shortest path to what is filling it. */}
+      <div className="context-bar" role="button" tabIndex={0} title={`Context ${Math.round(tokenPct)}% full — open the context inspector`}
+        onClick={openContextInspector}
+        onKeyDown={e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); openContextInspector(); } }}>
         <div className={`context-fill${tokenPct > 80 ? ' crit' : tokenPct > 55 ? ' warn' : ''}`} style={{ width: `${tokenPct}%` }} />
       </div>
 

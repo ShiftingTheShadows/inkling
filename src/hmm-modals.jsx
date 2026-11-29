@@ -4565,4 +4565,54 @@ function ChangelogModal({ onClose }) {
   );
 }
 
-Object.assign(window, { ToastStack, CommandPalette, SettingsModal, CharEditorModal, GroupEditorModal, ImportModal, HistoryModal, PersonasModal, SyncModal, LorebookModal, ChangelogModal });
+// G7: the context inspector. It exists so the next send is not a guess: the
+// built system prompt, the transcript size and the window are all on one card,
+// with an honest line about whether the provider reported anything.
+function ContextInspectorModal({ data = {}, onClose }) {
+  const ctx = useContext(AppCtx);
+  const info = data.info || {};
+  const [copied, setCopied] = useState(false);
+  const num = n => Number(n || 0).toLocaleString();
+  const copySystem = async () => {
+    try {
+      await navigator.clipboard.writeText(info.system || '');
+      setCopied(true);
+      setTimeout(() => setCopied(false), 1500);
+    } catch { ctx.addToast('Could not copy — select the text instead', 'error'); }
+  };
+  return (
+    <div className="modal-overlay" onClick={e => e.target === e.currentTarget && onClose()}>
+      <div className="modal modal-lg" role="dialog" aria-label="Context inspector">
+        <div className="modal-header">
+          <span className="modal-title">CONTEXT INSPECTOR{data.name ? ` — ${String(data.name).toUpperCase()}` : ''}</span>
+          <button className="modal-close" onClick={onClose}>×</button>
+        </div>
+        <div className="modal-body">
+          <div className="ctx-inspect-stats">
+            <div className="ctx-inspect-stat"><span className="ctx-inspect-label">MESSAGES</span><span className="ctx-inspect-value">{num(info.messageCount)}</span><span className="ctx-inspect-sub">{num(info.messageTokens)} est. tokens</span></div>
+            <div className="ctx-inspect-stat"><span className="ctx-inspect-label">SYSTEM PROMPT</span><span className="ctx-inspect-value">{num(info.systemTokens)}</span><span className="ctx-inspect-sub">{num(info.systemChars)} characters</span></div>
+            <div className="ctx-inspect-stat"><span className="ctx-inspect-label">NEXT INPUT</span><span className="ctx-inspect-value">{num(info.totalTokens)}</span><span className="ctx-inspect-sub">estimated</span></div>
+            <div className="ctx-inspect-stat"><span className="ctx-inspect-label">WINDOW</span><span className="ctx-inspect-value">{num(info.window)}</span><span className="ctx-inspect-sub">{Math.round(Number(info.pct) || 0)}% used</span></div>
+          </div>
+          <div className={`ctx-inspect-note${info.reported ? '' : ' estimate'}`}>
+            {info.reported ? '✓ ' : '≈ '}{info.note}
+          </div>
+          <div className="ctx-inspect-head">
+            <span>SYSTEM PROMPT — WHAT THE MODEL IS TOLD</span>
+            <button className="btn-secondary btn-sm" onClick={copySystem}>{copied ? 'COPIED' : 'COPY'}</button>
+          </div>
+          <pre className="ctx-inspect-system">{info.system || '(no system prompt — this chat has none)'}</pre>
+        </div>
+        <div className="modal-footer">
+          <button className="btn-primary" disabled={!info.canSummarize || !data.onSummarize}
+            title={info.canSummarize ? 'Fold the oldest messages into one summary' : 'Needs at least 8 messages to summarize'}
+            onClick={() => data.onSummarize && data.onSummarize()}>SUMMARIZE CONTEXT</button>
+          <button className="btn-secondary" onClick={() => { onClose(); ctx.openModal('settings'); }}>PROVIDER &amp; MODEL</button>
+          <button className="btn-secondary" onClick={onClose}>CLOSE</button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+Object.assign(window, { ToastStack, CommandPalette, SettingsModal, CharEditorModal, GroupEditorModal, ImportModal, HistoryModal, PersonasModal, SyncModal, LorebookModal, ChangelogModal, ContextInspectorModal });
