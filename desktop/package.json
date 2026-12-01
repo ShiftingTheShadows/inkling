@@ -27,6 +27,7 @@
     "files": [
       "main.js",
       "server.js",
+      "icons/**",
       "web/**/*"
     ],
     "directories": {

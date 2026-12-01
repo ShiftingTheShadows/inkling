@@ -77,6 +77,12 @@ npm start                      # build + launch
 npm run dist                   # AppImage + deb + tar.gz into desktop/release/
 ```
 
+Or build just the AppImage in one step, from any directory:
+
+```
+bash desktop/build-appimage.sh   # desktop/release/Inkling-<version>-x86_64.AppImage
+```
+
 It serves on `127.0.0.1:47831` (override with `INKLING_PORT`). Keep that port stable: saved
 data is tied to it.
 

@@ -80,7 +80,15 @@ if (!app.requestSingleInstanceLock()) {
         `<body style="background:#0a0a0a;color:#ddd;font:14px monospace;padding:40px"><h2>Inkling couldn't load</h2><p>${desc} (${code})</p><p>Log: ${path.join(app.getPath('userData'), 'inkling.log')}</p>`));
     });
     win.webContents.on('render-process-gone', (_e, d) => log('render-process-gone', d.reason, d.exitCode));
-    win.webContents.on('console-message', (_e, level, msg) => { if (level >= 2) log('renderer:', msg); });
+    // Electron 32+ passes one details object here; older builds passed
+    // (event, level, message). Accept both, or renderer errors never reach
+    // inkling.log — the file a stuck window is diagnosed from.
+    win.webContents.on('console-message', (...a) => {
+      const d = a[0];
+      const level = typeof d?.level === 'number' ? d.level : a[1];
+      const msg = typeof d?.message === 'string' ? d.message : a[2];
+      if (typeof level === 'number' && level >= 2) log('renderer:', msg);
+    });
     win.once('ready-to-show', () => win.show());
     log('starting, origin', origin, 'gpu', process.env.INKLING_GPU ? 'on' : 'off');
     win.loadURL(origin);
