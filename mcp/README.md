@@ -32,10 +32,11 @@ Requires Node 18+, the sync server deployed, and Railway sync enabled in the app
 claude mcp add inkling -s user \
   -e INKLING_SYNC_URL=https://your-app.up.railway.app \
   -e INKLING_SYNC_TOKEN=your-sync-token \
+  -e INKLING_SYNC_PASSPHRASE=your-sync-passphrase \
   -- node <ABS_PATH>/index.js
 ```
 
-The token is stored in your Claude config in plaintext. It grants full read and write access to your entire backup — treat it like a password and never commit it.
+The token and passphrase are stored in your Claude config in plaintext. Together they grant full read and write access to your entire backup — treat them like passwords and never commit them.
 
 For **Claude Desktop**, add it to `claude_desktop_config.json` instead (use the same absolute path; on Windows, escape each backslash as `\\`):
 
@@ -45,12 +46,19 @@ For **Claude Desktop**, add it to `claude_desktop_config.json` instead (use the 
   "args": ["<ABS_PATH>/index.js"],
   "env": {
     "INKLING_SYNC_URL": "https://your-app.up.railway.app",
-    "INKLING_SYNC_TOKEN": "your-sync-token"
+    "INKLING_SYNC_TOKEN": "your-sync-token",
+    "INKLING_SYNC_PASSPHRASE": "your-sync-passphrase"
   }
 }
 ```
 
-> Instead of putting the URL and token in every client's config, you can drop them once in `~/.inkling-mcp.json` as `{ "url": "...", "token": "..." }` — the server reads that file when the env vars aren't set.
+> Instead of putting the URL and token in every client's config, you can drop them once in `~/.inkling-mcp.json` as `{ "url": "...", "token": "...", "passphrase": "..." }` — the server reads that file when the env vars aren't set.
+
+### Encrypted backups
+
+If Railway sync is end-to-end encrypted (Settings → Sync → passphrase), the server holds only ciphertext and the bridge needs the same passphrase to read or write it. Give it `INKLING_SYNC_PASSPHRASE` (or `"passphrase"` in `~/.inkling-mcp.json`) and restart the MCP server.
+
+Unlocking in the browser does not help here: the derived key lives in that tab's memory and is never sent anywhere, so the MCP process has to derive its own key from the passphrase. Without one it refuses rather than overwriting the encrypted backup with plaintext. A wrong passphrase fails to decrypt and says so; the backup is untouched.
 
 On the Microsoft Store (MSIX) build of Claude Desktop, that file is **not** in `%APPDATA%\Claude`. A stale copy often lingers there and editing it does nothing. The live one is:
 

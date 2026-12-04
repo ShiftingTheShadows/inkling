@@ -7,8 +7,10 @@
 // and reloads — so changes show up on their own within about a minute.
 //
 // Config, in priority order:
-//   1. env INKLING_SYNC_URL / INKLING_SYNC_TOKEN
-//   2. ~/.inkling-mcp.json  ->  { "url": "...", "token": "..." }
+//   1. env INKLING_SYNC_URL / INKLING_SYNC_TOKEN / INKLING_SYNC_PASSPHRASE
+//   2. ~/.inkling-mcp.json  ->  { "url": "...", "token": "...", "passphrase": "..." }
+// The passphrase is optional, and only needed when the backup on the sync
+// server is end-to-end encrypted.
 // The file exists so the token lives in exactly one place instead of being
 // copied into every MCP client's config (Claude Code, Claude Desktop, ...).
 
@@ -27,8 +29,9 @@ export const CONFIG_PATH = path.join(os.homedir(), '.inkling-mcp.json');
 function loadConfig() {
   let url = process.env.INKLING_SYNC_URL;
   let token = process.env.INKLING_SYNC_TOKEN;
+  let passphrase = process.env.INKLING_SYNC_PASSPHRASE;
 
-  if ((!url || !token) && fs.existsSync(CONFIG_PATH)) {
+  if ((!url || !token || !passphrase) && fs.existsSync(CONFIG_PATH)) {
     let file;
     try {
       file = JSON.parse(fs.readFileSync(CONFIG_PATH, 'utf8'));
@@ -37,6 +40,7 @@ function loadConfig() {
     }
     url = url || file.url;
     token = token || file.token;
+    passphrase = passphrase || file.passphrase;
   }
 
   const placeholder = v => !v || /^(PASTE|YOUR|<)/i.test(String(v).trim());
@@ -48,7 +52,7 @@ function loadConfig() {
       `Both values are in the app under Settings > Sync > Railway.`
     );
   }
-  return { url, token };
+  return { url, token, passphrase: passphrase || '' };
 }
 
 let sync = null;

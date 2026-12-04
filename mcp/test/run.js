@@ -2,6 +2,7 @@
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 import { startFakeSync } from './fake-server.js';
+import { deriveSyncKey, encryptSyncPayload, decryptSyncPayload } from '../crypto.js';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -370,23 +371,65 @@ const empty = await client2.callTool({ name: 'inkling_list_characters', argument
 check('empty backup gives a clear message', /No backup found/.test(empty.content[0].text));
 await client2.close();
 
-// ── encrypted backup (D29) is refused, not misread ────────
-await seed({
-  type: 'inkling-encrypted-backup', v: 1,
-  kdf: { name: 'PBKDF2-SHA256', iterations: 250000, salt: 'AAAAAAAAAAAAAAAAAAAAAA==' },
-  cipher: 'AES-GCM-256', iv: 'BBBBBBBBBBBBBBBB', data: 'CCCC', encryptedAt: '2026-11-17T00:00:00Z',
+// ── encrypted backup (D29) ────────────────────────────────
+// The bridge opens the envelope with the passphrase it was given. Without one
+// it must refuse and say how to supply it — unlocking the browser cannot help,
+// because that key never leaves the tab.
+const PASS = 'a long enough passphrase';
+const SALT = 'AAAAAAAAAAAAAAAAAAAAAA==';
+const ITERATIONS = 1000;
+const encKey = await deriveSyncKey(PASS, SALT, ITERATIONS);
+const sealed = await encryptSyncPayload({
+  version: 2,
+  characters: [{ id: 'e1', name: 'Cipher', firstMessage: 'hi', tags: [] }],
+  chats: { e1: [] },
+  histories: { e1: [] },
+  personas: [],
+  scripts: [],
+  settings: {},
+}, encKey, SALT, ITERATIONS);
+await seed(sealed);
+
+const connectWith = async (name, extraEnv = {}) => {
+  const c = new Client({ name, version: '0' }, { capabilities: {} });
+  await c.connect(new StdioClientTransport({
+    command: process.execPath,
+    args: [path.join(HERE, '..', 'index.js')],
+    env: { ...process.env, INKLING_SYNC_URL: sync.url, INKLING_SYNC_TOKEN: TOKEN, ...extraEnv },
+  }));
+  return c;
+};
+
+const noPass = await connectWith('test-locked');
+const enc = await noPass.callTool({ name: 'inkling_list_characters', arguments: {} });
+check('encrypted backup without a passphrase is refused',
+  enc.isError === true && /end-to-end encrypted/.test(enc.content[0].text), enc.content[0].text);
+check('the refusal names the real fix, not the browser unlock',
+  /INKLING_SYNC_PASSPHRASE/.test(enc.content[0].text) && /cannot fix it/.test(enc.content[0].text), enc.content[0].text);
+check('the refusal is an error, not an empty list', !/"characters"/.test(enc.content[0].text), enc.content[0].text);
+await noPass.close();
+
+const wrongPass = await connectWith('test-wrong', { INKLING_SYNC_PASSPHRASE: 'not the right passphrase' });
+const wrong = await wrongPass.callTool({ name: 'inkling_list_characters', arguments: {} });
+check('a wrong passphrase reports a decryption failure',
+  wrong.isError === true && /wrong passphrase/i.test(wrong.content[0].text), wrong.content[0].text);
+await wrongPass.close();
+
+const unlocked = await connectWith('test-unlocked', { INKLING_SYNC_PASSPHRASE: PASS });
+const dec = await unlocked.callTool({ name: 'inkling_list_characters', arguments: {} });
+const decJson = JSON.parse(dec.content[0].text);
+check('the passphrase opens the encrypted backup',
+  !dec.isError && decJson.count === 1 && decJson.characters[0].name === 'Cipher', dec.content[0].text);
+const wrote = await unlocked.callTool({
+  name: 'inkling_update_character', arguments: { character: 'Cipher', description: 'sealed edit' },
 });
-const client3 = new Client({ name: 'test3', version: '0' }, { capabilities: {} });
-await client3.connect(new StdioClientTransport({
-  command: process.execPath,
-  args: [path.join(HERE, '..', 'index.js')],
-  env: { ...process.env, INKLING_SYNC_URL: sync.url, INKLING_SYNC_TOKEN: TOKEN },
-}));
-const enc = await client3.callTool({ name: 'inkling_list_characters', arguments: {} });
-check('encrypted backup gives a clear refusal',
-  /end-to-end encrypted/.test(enc.content[0].text) && /cannot read or edit/.test(enc.content[0].text), enc.content[0].text);
-check('encrypted refusal is an error, not an empty list', enc.isError === true || !/characters/.test(enc.content[0].text), enc.content[0].text);
-await client3.close();
+check('writes go through an encrypted backup', !wrote.isError, wrote.content[0].text);
+const after = await dump();
+check('the stored backup is still ciphertext after a write', after.data?.type === 'inkling-encrypted-backup', after.data?.type);
+const reopened = await decryptSyncPayload(after.data, encKey);
+check('the write landed inside the envelope',
+  reopened.characters.find(c => c.name === 'Cipher')?.description === 'sealed edit', reopened.characters);
+await unlocked.close();
 
 sync.close();
 console.log(`\n${pass} passed, ${fail} failed`);
