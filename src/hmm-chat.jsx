@@ -660,6 +660,8 @@ function ChatView() {
   };
   const [inputVal, setInputVal] = useState('');
   const [pendingImages, setPendingImages] = useState([]);
+  // Images waiting for the crop dialog, one at a time.
+  const [cropJobs, setCropJobs] = useState([]);
   const [showVarPanel, setShowVarPanel] = useState(false);
   const [showSearch, setShowSearch] = useState(false);
   const [showHeaderMenu, setShowHeaderMenu] = useState(false);
@@ -1409,16 +1411,24 @@ function ChatView() {
     ctx.setCurrentChar(prev => ({ ...prev, favorite: !prev.favorite }));
   };
 
-  // B16: one path for the picker, clipboard paste and drag-drop. Up to four
-  // images ride along with the next message; each is downscaled before storage.
+  const addPendingImage = async (src, name, type) => {
+    const url = await compressImage(src, 1024, 0.85);
+    const mediaType = url.startsWith('data:image/webp') ? 'image/webp' : type;
+    setPendingImages(prev => prev.length >= 4 ? prev : [...prev, { base64: url.split(',')[1], mediaType, name, previewUrl: url }]);
+  };
+  // B16: one path for the picker, clipboard paste and drag-drop. Each image is
+  // offered to the crop dialog first (SKIP CROP keeps it whole), then downscaled
+  // before storage; up to four ride along with the next message.
   const addImages = files => {
     const list = Array.from(files || []).filter(f => f && f.type && f.type.startsWith('image/')).slice(0, 4);
-    list.forEach(file => {
+    if (!list.length) return;
+    const jobs = new Array(list.length);
+    let left = list.length;
+    list.forEach((file, i) => {
       const reader = new FileReader();
-      reader.onload = async ev => {
-        const url = await compressImage(ev.target.result, 1024, 0.85);
-        const mediaType = url.startsWith('data:image/webp') ? 'image/webp' : file.type;
-        setPendingImages(prev => prev.length >= 4 ? prev : [...prev, { base64: url.split(',')[1], mediaType, name: file.name, previewUrl: url }]);
+      reader.onload = ev => {
+        jobs[i] = { src: ev.target.result, name: file.name || 'Pasted image', type: file.type };
+        if (--left === 0) setCropJobs(prev => [...prev, ...jobs.filter(Boolean)]);
       };
       reader.readAsDataURL(file);
     });
@@ -2884,6 +2894,23 @@ const LENGTH_HINTS = {
           </div>
         </div>
       )}
+
+      {/* Crop before an attachment joins the draft. Loaded after this file, so
+          the component is read off window at render time rather than here. */}
+      {cropJobs.length > 0 && window.ImageCropModal && (() => {
+        const job = cropJobs[0];
+        const next = () => setCropJobs(q => q.slice(1));
+        return (
+          <window.ImageCropModal
+            src={job.src}
+            title={cropJobs.length > 1 ? `CROP IMAGE (${cropJobs.length} LEFT)` : 'CROP IMAGE'}
+            confirmLabel="CROP & ATTACH"
+            onCancel={next}
+            onSkip={() => { addPendingImage(job.src, job.name, job.type); next(); }}
+            onConfirm={url => { addPendingImage(url, job.name, 'image/webp'); next(); }}
+          />
+        );
+      })()}
     </div>
   );
 }

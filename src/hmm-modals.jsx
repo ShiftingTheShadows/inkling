@@ -1312,6 +1312,7 @@ function CharAIAssist({ form, setForm, onClose, chatMsgs = [], setChatMsgs = () 
   const [preview, setPreview] = useState(null);
   const [refImage, setRefImage] = useState(null); // { dataUrl, base64, mediaType, name }
   const [refDragOver, setRefDragOver] = useState(false);
+  const [refCrop, setRefCrop] = useState(null); // { src, name, type } awaiting crop
   // Other characters the user picks as style/format references for the AI.
   const [exampleIds, setExampleIds] = useState([]);
   const [refOpen, setRefOpen] = useState(false);
@@ -1692,21 +1693,22 @@ Base every field on what the conversation established. Where the conversation is
     setBusy(false);
   };
 
-  // One loader for the picker, drag & drop and paste, so every route compresses
-  // and converts the image the same way.
+  const applyRefSrc = async (src, name, type) => {
+    try {
+      const dataUrl = await compressImage(src, 1024, 0.85);
+      const mediaType = dataUrl.startsWith('data:image/webp') ? 'image/webp' : type;
+      setRefImage({ dataUrl, base64: dataUrl.split(',')[1], mediaType, name });
+    } catch (err) {
+      ctx.addToast(`Could not read that image: ${err.message}`, 'error');
+    }
+  };
+  // One loader for the picker, drag & drop and paste: every route offers the
+  // crop dialog first (SKIP CROP keeps the image whole), then compresses.
   const loadRefFile = file => {
     if (!file) return;
     if (!String(file.type || '').startsWith('image/')) { ctx.addToast('That is not an image file', 'warning'); return; }
     const reader = new FileReader();
-    reader.onload = async ev => {
-      try {
-        const dataUrl = await compressImage(ev.target.result, 1024, 0.85);
-        const mediaType = dataUrl.startsWith('data:image/webp') ? 'image/webp' : file.type;
-        setRefImage({ dataUrl, base64: dataUrl.split(',')[1], mediaType, name: file.name || 'Pasted image' });
-      } catch (err) {
-        ctx.addToast(`Could not read that image: ${err.message}`, 'error');
-      }
-    };
+    reader.onload = ev => setRefCrop({ src: ev.target.result, name: file.name || 'Pasted image', type: file.type });
     reader.readAsDataURL(file);
   };
   const handleRefImage = e => { const file = e.target.files?.[0]; e.target.value = ''; loadRefFile(file); };
@@ -2348,6 +2350,183 @@ EDIT RULES — this is an edit, not a rewrite:
 // up a consistent, reasonably sharp resolution regardless of source size.
 const AVATAR_CROP_VIEWPORT = 280;
 const AVATAR_CROP_OUTPUT = 640;
+
+// General crop dialog for images that are not avatars: chat attachments and
+// the character assist's reference image. Same pan/pinch/zoom gesture as the
+// avatar crop, but the viewport follows the source’s shape (or a chosen
+// preset) and the baked image keeps that shape at up to 1600px.
+const IMAGE_CROP_MAX_W = 300;
+const IMAGE_CROP_MAX_H = 240;
+const IMAGE_CROP_OUTPUT = 1600;
+const IMAGE_CROP_ASPECTS = [
+  { id: 'orig', label: 'ORIGINAL' },
+  { id: 'square', label: '1:1', ratio: 1 },
+  { id: 'four-three', label: '4:3', ratio: 4 / 3 },
+  { id: 'three-two', label: '3:2', ratio: 3 / 2 },
+];
+function imageCropViewport(natural, aspectId) {
+  const preset = IMAGE_CROP_ASPECTS.find(a => a.id === aspectId);
+  const ratio = preset && preset.ratio ? preset.ratio : (natural.w || 1) / (natural.h || 1);
+  let w = IMAGE_CROP_MAX_W, h = w / ratio;
+  if (h > IMAGE_CROP_MAX_H) { h = IMAGE_CROP_MAX_H; w = h * ratio; }
+  return { w: Math.round(w), h: Math.round(h) };
+}
+
+function ImageCropModal({ src, onCancel, onConfirm, onSkip, title = 'CROP IMAGE', confirmLabel = 'USE IMAGE' }) {
+  const imgRef = useRef(null);
+  const [ready, setReady] = useState(false);
+  const [natural, setNatural] = useState({ w: 1, h: 1 });
+  const [aspect, setAspect] = useState('orig');
+  const [zoom, setZoom] = useState(1);
+  const [pos, setPos] = useState({ x: 0, y: 0 });
+  const dragRef = useRef(null);
+  const pointersRef = useRef(new Map());
+  const pinchRef = useRef(null);
+
+  const view = imageCropViewport(natural, aspect);
+  const baseScale = Math.max(view.w / natural.w, view.h / natural.h);
+  const scale = baseScale * zoom;
+  const scaledW = natural.w * scale, scaledH = natural.h * scale;
+  const clamp = (x, y, w = scaledW, h = scaledH) => ({
+    x: Math.min(0, Math.max(view.w - w, x)),
+    y: Math.min(0, Math.max(view.h - h, y)),
+  });
+  const centred = (s, v = view) => ({ x: (v.w - natural.w * s) / 2, y: (v.h - natural.h * s) / 2 });
+
+  const onImgLoad = e => {
+    const w = e.target.naturalWidth || 1, h = e.target.naturalHeight || 1;
+    const v = imageCropViewport({ w, h }, 'orig');
+    const s = Math.max(v.w / w, v.h / h);
+    setNatural({ w, h });
+    setZoom(1);
+    setPos({ x: (v.w - w * s) / 2, y: (v.h - h * s) / 2 });
+    setReady(true);
+  };
+
+  const chooseAspect = id => {
+    setAspect(id);
+    if (!ready) return;
+    const v = imageCropViewport(natural, id);
+    const s = Math.max(v.w / natural.w, v.h / natural.h);
+    setZoom(1);
+    setPos({ x: (v.w - natural.w * s) / 2, y: (v.h - natural.h * s) / 2 });
+  };
+
+  const resetCrop = () => {
+    if (!ready) return;
+    setZoom(1);
+    setPos(centred(baseScale));
+  };
+
+  const onPointerDown = e => {
+    e.currentTarget.setPointerCapture?.(e.pointerId);
+    pointersRef.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    if (pointersRef.current.size === 2) {
+      const [a, b] = [...pointersRef.current.values()];
+      const box = e.currentTarget.getBoundingClientRect();
+      pinchRef.current = {
+        dist: Math.hypot(a.x - b.x, a.y - b.y) || 1,
+        zoom, pos,
+        cx: (a.x + b.x) / 2 - box.left,
+        cy: (a.y + b.y) / 2 - box.top,
+      };
+      dragRef.current = null;
+      return;
+    }
+    dragRef.current = { startX: e.clientX, startY: e.clientY, origX: pos.x, origY: pos.y };
+  };
+  const onPointerMove = e => {
+    if (pointersRef.current.has(e.pointerId)) pointersRef.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    if (pinchRef.current && pointersRef.current.size >= 2) {
+      const [a, b] = [...pointersRef.current.values()];
+      const dist = Math.hypot(a.x - b.x, a.y - b.y) || 1;
+      const p = pinchRef.current;
+      const z = avatarCropZoom(p.zoom, p.dist, dist);
+      const ratio = z / p.zoom;
+      setZoom(z);
+      setPos(clamp(
+        p.cx - (p.cx - p.pos.x) * ratio,
+        p.cy - (p.cy - p.pos.y) * ratio,
+        natural.w * baseScale * z, natural.h * baseScale * z,
+      ));
+      return;
+    }
+    if (!dragRef.current) return;
+    const dx = e.clientX - dragRef.current.startX, dy = e.clientY - dragRef.current.startY;
+    setPos(clamp(dragRef.current.origX + dx, dragRef.current.origY + dy));
+  };
+  const onPointerUp = e => {
+    pointersRef.current.delete(e.pointerId);
+    if (pointersRef.current.size < 2) pinchRef.current = null;
+    if (pointersRef.current.size === 0) dragRef.current = null;
+  };
+
+  const onZoom = e => {
+    const z = Number(e.target.value);
+    const cx = view.w / 2, cy = view.h / 2;
+    const oldScale = baseScale * zoom, newScale = baseScale * z;
+    const nx = cx - (cx - pos.x) * (newScale / oldScale);
+    const ny = cy - (cy - pos.y) * (newScale / oldScale);
+    setZoom(z);
+    setPos(clamp(nx, ny, natural.w * newScale, natural.h * newScale));
+  };
+
+  const confirm = () => {
+    const s = baseScale * zoom;
+    const sx = -pos.x / s, sy = -pos.y / s;
+    const sw = view.w / s, sh = view.h / s;
+    const fit = Math.min(1, IMAGE_CROP_OUTPUT / Math.max(sw, sh));
+    const w = Math.max(1, Math.round(sw * fit)), h = Math.max(1, Math.round(sh * fit));
+    const canvas = document.createElement('canvas');
+    canvas.width = w; canvas.height = h;
+    canvas.getContext('2d').drawImage(imgRef.current, sx, sy, sw, sh, 0, 0, w, h);
+    onConfirm(canvas.toDataURL('image/webp', 0.9));
+  };
+
+  return (
+    <div className="modal-overlay" onClick={e => e.target === e.currentTarget && onCancel()}>
+      <div className="modal" style={{ maxWidth: 360 }}>
+        <div className="modal-header">
+          <span className="modal-title">{title}</span>
+          <button className="modal-close" onClick={onCancel}>×</button>
+        </div>
+        <div className="modal-body" style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 12 }}>
+          <div
+            style={{ width: view.w, height: view.h, overflow: 'hidden', position: 'relative', background: 'var(--surface3)', border: '1px solid var(--border2)', cursor: dragRef.current ? 'grabbing' : 'grab', touchAction: 'none' }}
+            onPointerDown={onPointerDown} onPointerMove={onPointerMove} onPointerUp={onPointerUp} onPointerLeave={onPointerUp}
+            onPointerCancel={onPointerUp} onDoubleClick={resetCrop}
+            title="Drag to reposition · pinch or slide to zoom · double-click to reset"
+          >
+            <img
+              ref={imgRef} src={src} onLoad={onImgLoad} alt="Crop preview" draggable={false}
+              style={{ position: 'absolute', left: pos.x, top: pos.y, width: scaledW, height: scaledH, maxWidth: 'none', opacity: ready ? 1 : 0, userSelect: 'none' }}
+            />
+          </div>
+          <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', justifyContent: 'center' }}>
+            {IMAGE_CROP_ASPECTS.map(a => (
+              <button
+                key={a.id} type="button"
+                className={a.id === aspect ? 'btn-primary btn-sm' : 'btn-secondary btn-sm'}
+                onClick={() => chooseAspect(a.id)}
+              >{a.label}</button>
+            ))}
+          </div>
+          <div style={{ width: '100%', display: 'flex', alignItems: 'center', gap: 10 }}>
+            <span style={{ fontSize: 9, color: 'var(--text3)', letterSpacing: '0.1em' }}>ZOOM</span>
+            <input type="range" className="form-range" min={AVATAR_CROP_MIN_ZOOM} max={AVATAR_CROP_MAX_ZOOM} step={0.01} value={zoom} onChange={onZoom} style={{ flex: 1 }} />
+            <button type="button" className="btn-secondary btn-sm" onClick={resetCrop} title="Centre the image at its original size">RESET</button>
+          </div>
+          <div className="form-hint" style={{ textAlign: 'center', margin: 0 }}>Drag to reposition · pinch or slide to zoom · double-click to reset</div>
+        </div>
+        <div className="modal-footer">
+          <button className="btn-secondary" onClick={onCancel}>CANCEL</button>
+          {onSkip && <button className="btn-secondary" onClick={onSkip} title="Attach the image without cropping">SKIP CROP</button>}
+          <button className="btn-primary" onClick={confirm} disabled={!ready}>{confirmLabel}</button>
+        </div>
+      </div>
+    </div>
+  );
+}
 
 // Expression sprites sync as base64 data URIs inside the character record.
 // The sync server caps the whole request body at 50MB (express.json limit) —
@@ -3102,6 +3281,16 @@ function CharEditorModal({ editId, onClose }) {
         </div>
       </div>
       {cropSrc && <AvatarCropModal src={cropSrc} onCancel={() => setCropSrc(null)} onConfirm={url => { setAvatarPreview(url); set('avatar', url); setCropSrc(null); }} />}
+      {refCrop && (
+        <ImageCropModal
+          src={refCrop.src}
+          title="CROP REFERENCE IMAGE"
+          confirmLabel="USE IMAGE"
+          onCancel={() => setRefCrop(null)}
+          onSkip={() => { const c = refCrop; setRefCrop(null); applyRefSrc(c.src, c.name, c.type); }}
+          onConfirm={url => { const c = refCrop; setRefCrop(null); applyRefSrc(url, c.name, 'image/webp'); }}
+        />
+      )}
     </div>
   );
 }
@@ -4889,4 +5078,4 @@ function ShortcutSheetModal({ onClose }) {
   );
 }
 
-Object.assign(window, { ToastStack, CommandPalette, SettingsModal, CharEditorModal, GroupEditorModal, ImportModal, HistoryModal, PersonasModal, SyncModal, LorebookModal, ChangelogModal, ContextInspectorModal, ShortcutSheetModal });
+Object.assign(window, { ToastStack, CommandPalette, SettingsModal, CharEditorModal, GroupEditorModal, ImportModal, HistoryModal, PersonasModal, SyncModal, LorebookModal, ChangelogModal, ContextInspectorModal, ShortcutSheetModal, ImageCropModal });
