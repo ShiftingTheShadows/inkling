@@ -756,6 +756,19 @@ function ChatView() {
   const manualResized = useRef(false);
   const lastAutoHeight = useRef('');
   const pendingAutoGrow = useRef(false);
+  const COMPOSER_MAX = 320;
+
+  // One place that grows and shrinks the composer. Height is reset to auto
+  // first: scrollHeight never reports less than the current height, so a box
+  // measured without that reset can only ever get taller. Every programmatic
+  // resize goes through here and records its result, otherwise the next
+  // keystroke mistakes the change for a manual drag and stops auto-sizing.
+  const fitComposer = (ta = inputRef.current, max = COMPOSER_MAX) => {
+    if (!ta) return;
+    ta.style.height = 'auto';
+    ta.style.height = Math.min(ta.scrollHeight, max) + 'px';
+    lastAutoHeight.current = ta.style.height;
+  };
 
   const getTempVal = () => tempPreset === 'precise' ? 0.3 : tempPreset === 'creative' ? 1.0 : 0.7;
   const REPLY_HINTS = {
@@ -817,11 +830,7 @@ function ChatView() {
   useEffect(() => {
     if (!pendingAutoGrow.current) return;
     pendingAutoGrow.current = false;
-    const ta = inputRef.current;
-    if (!ta) return;
-    ta.style.height = 'auto';
-    ta.style.height = Math.min(ta.scrollHeight, 320) + 'px';
-    lastAutoHeight.current = ta.style.height;
+    fitComposer();
   }, [inputVal]);
 
   // Auto-scroll
@@ -904,11 +913,7 @@ function ChatView() {
     if (!manualResized.current && ta.style.height && ta.style.height !== lastAutoHeight.current) {
       manualResized.current = true; // height changed since we last set it — a manual drag-resize
     }
-    if (!manualResized.current) {
-      ta.style.height = 'auto';
-      ta.style.height = Math.min(ta.scrollHeight, 320) + 'px';
-      lastAutoHeight.current = ta.style.height;
-    }
+    if (!manualResized.current) fitComposer(ta);
   };
 
   // ── Composer formatting ───────────────────────────────────────────
@@ -921,8 +926,7 @@ function ChatView() {
       if (!ta) return;
       ta.focus();
       ta.setSelectionRange(selStart, selEnd);
-      ta.style.height = 'auto';
-      ta.style.height = Math.min(ta.scrollHeight, 160) + 'px';
+      fitComposer(ta, 160);
     });
   };
 
@@ -997,9 +1001,13 @@ function ChatView() {
     const text = body.trim();
     // A string override (e.g. a clicked textbox choice) is not the composer's
     // draft — clearing it here would destroy whatever the user was mid-typing.
-    if (fromComposer) updateInput('');
-    if (fromComposer) setAssistReview(null);
-    if (inputRef.current) inputRef.current.style.height = 'auto';
+    if (fromComposer) {
+      updateInput('');
+      setAssistReview(null);
+      // A sent message starts compact again, even after a manual drag.
+      manualResized.current = false;
+      requestAnimationFrame(() => fitComposer());
+    }
 
     if (char.isGroup) {
       if (!members?.length) { ctx.addToast('Group has no members — edit the group first', 'warning'); return; }
@@ -1210,7 +1218,8 @@ function ChatView() {
     if (!inputVal.trim() || !char || generating) return;
     const text = inputVal.trim();
     updateInput('');
-    if (inputRef.current) inputRef.current.style.height = 'auto';
+    manualResized.current = false;
+    requestAnimationFrame(() => fitComposer());
 
     const narratorMsg = { id: genId(), role: 'user', content: text, timestamp: new Date().toISOString(), narrator: true };
     const withNarr = [...messages, narratorMsg];
@@ -1734,8 +1743,7 @@ const LENGTH_HINTS = {
     requestAnimationFrame(() => {
       const ta = inputRef.current;
       if (!ta) return;
-      ta.style.height = 'auto';
-      ta.style.height = Math.min(ta.scrollHeight, 320) + 'px';
+      fitComposer(ta);
       ta.focus();
       if (scoped) ta.setSelectionRange(out.start, out.end);
     });
@@ -2821,7 +2829,11 @@ const LENGTH_HINTS = {
               }}
             />
             {inputVal && (
-              <button type="button" className="input-clear-btn" title="Clear draft" onClick={() => { updateInput(''); inputRef.current?.focus(); }}>
+              <button type="button" className="input-clear-btn" title="Clear draft" onClick={() => {
+                updateInput('');
+                manualResized.current = false;
+                requestAnimationFrame(() => { fitComposer(); inputRef.current?.focus(); });
+              }}>
                 <svg width="12" height="12" viewBox="0 0 24 24" fill="none"><path d="M6 6L18 18M18 6L6 18" stroke="currentColor" strokeWidth="2" strokeLinecap="round"/></svg>
               </button>
             )}
