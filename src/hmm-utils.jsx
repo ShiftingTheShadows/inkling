@@ -3445,13 +3445,14 @@ const SyncCrypto = {
     const iterations = meta.iterations;
     const key = await deriveSyncKey(newPassphrase, salt, iterations);
     const fingerprint = await syncKeyFingerprint(key);
+    let upload = null;
     if (push) {
       // Re-key the key block along with the payload, or the new passphrase
       // would be the only one that opens the backup while the keys inside were
       // sealed with the old salt.
       const sealed = await GistSync.sealedPayload(key, salt, iterations);
       const envelope = await encryptSyncPayload(sealed, key, salt, iterations);
-      await push(envelope);
+      upload = await push(envelope);
     }
     localStorage.setItem(SYNC_CRYPTO_META_KEY, JSON.stringify({
       ...meta, salt, iterations, fingerprint, remember: remember != null ? !!remember : meta.remember, changedAt: new Date().toISOString(),
@@ -3459,7 +3460,13 @@ const SyncCrypto = {
     __syncKey = key;
     await this.persistKey(key, remember != null ? remember : meta.remember);
     window.dispatchEvent(new Event('hmm-sync-crypto-changed'));
-    return fingerprint;
+    // The revision the upload produced: without it this device keeps the
+    // pre-change revision and its next push conflicts with its own re-key.
+    return {
+      fingerprint,
+      revision: upload && upload.revision != null ? upload.revision : null,
+      updatedAt: (upload && upload.updatedAt) || null,
+    };
   },
 
   // Returns null when encryption is off. Throws a `.locked` error when it is on

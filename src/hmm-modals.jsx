@@ -3982,7 +3982,7 @@ function SyncModal({ onClose }) {
     setS('info', 'Locked. Auto-sync pauses until you unlock again — the key is gone from this browser.');
   };
 
-  const doChangeCryptoPass = async () => {
+  const doChangeCryptoPass = async (force = false) => {
     if (!railwayUrl.trim() || !railwayToken.trim()) {
       setS('error', 'Add the service URL and sync token first — changing the passphrase re-uploads the backup.');
       return;
@@ -3993,10 +3993,11 @@ function SyncModal({ onClose }) {
     try {
       // Uploads the re-keyed blob first, then commits the new key locally, so
       // a failed upload cannot strand this device with a key the server's copy
-      // isn't encrypted with.
+      // isn't encrypted with. `force` opts out of optimistic concurrency after
+      // the user has chosen to overwrite a newer backup.
       const res = await SyncCrypto.changePassphrase(cryptoOld, cryptoPass, {
         remember: cryptoRemember,
-        push: envelope => RailwaySync.send(railwayUrl.trim(), railwayToken.trim(), envelope, S.syncRevision()),
+        push: envelope => RailwaySync.send(railwayUrl.trim(), railwayToken.trim(), envelope, force ? null : S.syncRevision()),
       });
       if (res && res.revision != null) S.setSyncRevision(res.revision);
       if (res && res.updatedAt) localStorage.setItem('hmm_railway_last_sync', res.updatedAt);
@@ -4004,6 +4005,20 @@ function SyncModal({ onClose }) {
       setS('success', 'Passphrase changed — the backup was re-encrypted and re-uploaded.');
       ctx.addToast('Passphrase changed', 'success');
     } catch (e) {
+      if (e.conflict) {
+        // Nothing was re-keyed and the local passphrase is untouched, so the
+        // user can pull that newer backup first and run this again.
+        setBusy(false);
+        const merge = window.confirm(
+          `This backup changed on another device${e.remoteRevision != null ? ` (revision ${e.remoteRevision})` : ''}.\n\n` +
+          'The passphrase was NOT changed.\n\n' +
+          'OK = pull and merge that version first (change the passphrase again afterwards)\n' +
+          "Cancel = overwrite it with this device's data and change the passphrase anyway"
+        );
+        if (!merge) { await doChangeCryptoPass(true); return; }
+        await doRailwayPull();
+        return;
+      }
       setS('error', 'Passphrase change failed: ' + e.message + '. Your existing passphrase still works.');
     } finally { setBusy(false); }
   };
