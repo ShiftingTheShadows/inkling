@@ -2341,6 +2341,16 @@ EDIT RULES — this is an edit, not a rewrite:
         )}
       </div>
       )}
+      {refCrop && (
+        <ImageCropModal
+          src={refCrop.src}
+          title="CROP REFERENCE IMAGE"
+          confirmLabel="USE IMAGE"
+          onCancel={() => setRefCrop(null)}
+          onSkip={() => { const c = refCrop; setRefCrop(null); applyRefSrc(c.src, c.name, c.type); }}
+          onConfirm={url => { const c = refCrop; setRefCrop(null); applyRefSrc(url, c.name, 'image/webp'); }}
+        />
+      )}
     </div>
   );
 }
@@ -3281,16 +3291,6 @@ function CharEditorModal({ editId, onClose }) {
         </div>
       </div>
       {cropSrc && <AvatarCropModal src={cropSrc} onCancel={() => setCropSrc(null)} onConfirm={url => { setAvatarPreview(url); set('avatar', url); setCropSrc(null); }} />}
-      {refCrop && (
-        <ImageCropModal
-          src={refCrop.src}
-          title="CROP REFERENCE IMAGE"
-          confirmLabel="USE IMAGE"
-          onCancel={() => setRefCrop(null)}
-          onSkip={() => { const c = refCrop; setRefCrop(null); applyRefSrc(c.src, c.name, c.type); }}
-          onConfirm={url => { const c = refCrop; setRefCrop(null); applyRefSrc(url, c.name, 'image/webp'); }}
-        />
-      )}
     </div>
   );
 }
