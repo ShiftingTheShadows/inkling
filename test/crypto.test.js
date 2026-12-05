@@ -3,7 +3,7 @@ import { loadSlice, makeRunner } from './harness.js';
 
 const {
   deriveSyncKey, encryptSyncPayload, decryptSyncPayload, isEncryptedSyncBlob,
-  newSyncSalt, syncKeyFingerprint,
+  newSyncSalt, syncKeyFingerprint, openSyncBackup,
 } = loadSlice('/* SYNC-CRYPTO-START */', '/* SYNC-CRYPTO-END */');
 const { eq, ok, done } = makeRunner();
 
@@ -83,6 +83,35 @@ const envelope = await encryptSyncPayload(payload, key, salt);
   ok('each push gets a fresh IV', envelope2.iv !== envelope.iv);
   ok('each push gets different ciphertext', envelope2.data !== envelope.data);
   eq('the second envelope still decrypts', await decryptSyncPayload(envelope2, key), payload);
+}
+
+// ── joining a backup encrypted on another device ───────────────
+{
+  // "Device B" has the passphrase and the envelope, nothing else — no meta,
+  // no salt of its own. Opening it must use the envelope's salt, otherwise the
+  // two devices derive different keys and can never read each other.
+  const opened = await openSyncBackup(envelope, PASS);
+  eq('joining returns the payload the other device wrote', opened.data, payload);
+  eq('joining adopts the envelope salt', opened.salt, envelope.kdf.salt);
+  eq('joining adopts the envelope iteration count', opened.iterations, envelope.kdf.iterations);
+  ok('joining does not mint a fresh salt', opened.salt !== newSyncSalt());
+  eq('joined key is the key the backup was written with', await syncKeyFingerprint(opened.key), await syncKeyFingerprint(key));
+  eq('joined fingerprint matches the writing device', opened.fingerprint, await syncKeyFingerprint(key));
+  const again = await openSyncBackup(envelope, PASS);
+  eq('joining twice produces the same key', again.fingerprint, opened.fingerprint);
+
+  const wrongJoin = await openSyncBackup(envelope, 'a completely different passphrase').then(() => '', e => e.message);
+  ok('joining with the wrong passphrase is refused clearly', /wrong passphrase/i.test(wrongJoin), wrongJoin);
+  const shortJoin = await openSyncBackup(envelope, 'short').then(() => '', e => e.message);
+  ok('joining still enforces the 8-character minimum', /at least 8/.test(shortJoin), shortJoin);
+  const notEnvelope = await openSyncBackup(payload, PASS).then(() => '', e => e.message);
+  ok('a plain payload is not treated as an encrypted backup', /not an encrypted/i.test(notEnvelope), notEnvelope);
+
+  // Re-keying with the adopted parameters must still open: this is the push a
+  // joined device makes, and the other device has to be able to read it.
+  const repushed = await encryptSyncPayload(payload, opened.key, opened.salt, opened.iterations);
+  eq('the joined device re-encrypts with the shared salt', repushed.kdf.salt, envelope.kdf.salt);
+  eq('the original device opens the joined device\'s push', await decryptSyncPayload(repushed, key), payload);
 }
 
 done();

@@ -1,6 +1,7 @@
 // hmm-modals.jsx — Modals, toasts, command palette
 const { useState, useContext, useEffect, useMemo, useRef } = React;
-const { AppCtx, S, genId, charBg, charFg, GistSync, RailwaySync, SyncCrypto, normalizeGroupReplies,
+const { AppCtx, S, genId, charBg, charFg, GistSync, RailwaySync, SyncCrypto,
+  isEncryptedSyncBlob, openSyncBackup, normalizeGroupReplies,
   validateTextboxFont, isMonospaceMetrics, applyTextboxFont, textboxFontMetrics, TEXTBOX_FONT_MAX_BYTES,
   callAI, compressImage, uploadImage, CHANGELOG, testProvider,
   assistFeedbackAdd, assistFeedbackBlock, classifyAIError, auditCardPrompt, normalizeAuditFindings,
@@ -4110,6 +4111,28 @@ function SyncModal({ onClose }) {
     setBusy(false);
   };
 
+  // Second device joining a backup that is already encrypted: open it with the
+  // backup's own KDF parameters, keep that key here, then offer the usual
+  // merge/replace restore from what was decrypted. Without this the device
+  // minted a fresh salt, so its pushes and the other device's could never be
+  // read by each other.
+  const joinEncryptedBackup = async (remote, url, token) => {
+    const { data: envelope, revision } = await RailwaySync.pullRaw(url, token);
+    if (!isEncryptedSyncBlob(envelope)) {
+      throw new Error('The backup on the server changed while joining — press ENABLE ENCRYPTION again.');
+    }
+    const opened = await openSyncBackup(envelope, cryptoPass);
+    await SyncCrypto.adopt(opened, { remember: cryptoRemember });
+    // The restore below does not push, so without the server's revision this
+    // device's first push would conflict with the version it just read.
+    if (revision != null) S.setSyncRevision(revision);
+    if (remote && remote.updatedAt) localStorage.setItem('hmm_railway_last_sync', remote.updatedAt);
+    clearCryptoFields(); refreshCrypto();
+    ctx.addToast('Joined the encrypted backup', 'success');
+    setS('success', `Passphrase accepted — this device now shares the backup's key${revision != null ? ` (revision ${revision})` : ''}. Choose what to restore below.`);
+    await askRestore(opened.data, 'Railway');
+  };
+
   // Enabling encrypts locally first, then replaces the plaintext backup with
   // an encrypted one in the same action. A failed upload leaves encryption on
   // for this device but says plainly that the server copy is still plaintext.
@@ -4122,6 +4145,34 @@ function SyncModal({ onClose }) {
     }
     setBusy(true); setStatus(null);
     try {
+      // Join, don't replace: if the server already holds ciphertext, this
+      // passphrase unlocks it and the device adopts its salt and restores from
+      // it. A new salt here is what split the two copies apart before.
+      const remote = (provider !== 'gist' && railwayUrl.trim() && railwayToken.trim().length >= 8)
+        ? await RailwaySync.meta(railwayUrl.trim(), railwayToken.trim()).catch(() => null)
+        : null;
+      if (remote && remote.encrypted) {
+        try { await joinEncryptedBackup(remote, railwayUrl.trim(), railwayToken.trim()); }
+        catch (e) { setS('error', e.message); }
+        return;
+      }
+      // A gist only encrypts its key block, but that block has a salt too. If
+      // this passphrase opens it, adopt that salt so the keys another device
+      // sealed stay readable here. A passphrase that does not open it falls
+      // through to a fresh key instead of blocking setup.
+      if (provider === 'gist' && token.trim() && gistId.trim()) {
+        const existing = await GistSync.pull(token.trim(), gistId.trim()).catch(() => null);
+        if (existing && isEncryptedSyncBlob(existing.secrets)) {
+          try {
+            const opened = await openSyncBackup(existing.secrets, cryptoPass);
+            await SyncCrypto.adopt(opened, { remember: cryptoRemember });
+            clearCryptoFields(); refreshCrypto();
+            setS('success', `Passphrase accepted — this device now shares the gist's key. Press PULL to restore; the ${existing.secretsCount || 0} key(s) it carries will be applied.`);
+            ctx.addToast('Joined the gist backup', 'success');
+            return;
+          } catch { /* different passphrase: set up a fresh key below */ }
+        }
+      }
       await SyncCrypto.enable(cryptoPass, { remember: cryptoRemember });
       clearCryptoFields(); refreshCrypto();
       if (provider === 'gist') {
@@ -4486,6 +4537,9 @@ function SyncModal({ onClose }) {
                     <input type="checkbox" checked={cryptoRemember} onChange={e => setCryptoRemember(e.target.checked)} style={{ width: 14, height: 14, accentColor: 'var(--accent)', flexShrink: 0 }} />
                     Remember on this device (otherwise you unlock after each launch)
                   </label>
+                  <div style={{ gridColumn: '1 / -1', fontSize: 10, color: 'var(--text3)', lineHeight: 1.7 }}>
+                    Already encrypted from another device? With the token (and server URL or gist ID) filled in above, entering that device&apos;s passphrase here joins the stored backup: this device adopts the backup&apos;s own salt and key, then offers a restore, instead of replacing it with a copy only it can read.
+                  </div>
                   <div style={{ display: 'flex', gap: 8, gridColumn: '1 / -1', flexWrap: 'wrap' }}>
                     <button className="btn-primary" onClick={doEnableCrypto} disabled={busy}>ENABLE ENCRYPTION</button>
                     <button className="btn-secondary" onClick={downloadPlaintextBackup} disabled={busy}>DOWNLOAD PLAINTEXT BACKUP</button>

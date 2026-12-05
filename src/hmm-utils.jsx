@@ -3266,6 +3266,25 @@ async function decryptSyncPayload(envelope, key) {
   }
   return JSON.parse(new TextDecoder().decode(plain));
 }
+
+// Reading a backup that was encrypted on another device. The KDF parameters
+// live in the envelope, not in this device's localStorage, so a second device
+// must derive from *that* salt: minting a fresh one produces a different key
+// that the stored ciphertext cannot be opened with, which is exactly how two
+// devices used to lock each other out.
+async function openSyncBackup(envelope, passphrase) {
+  if (!isEncryptedSyncBlob(envelope)) throw new Error('Not an encrypted Inkling backup');
+  const salt = envelope.kdf.salt;
+  const iterations = Number(envelope.kdf.iterations) || SYNC_CRYPTO_ITERATIONS;
+  const key = await deriveSyncKey(passphrase, salt, iterations);
+  let data;
+  try {
+    data = await decryptSyncPayload(envelope, key);
+  } catch {
+    throw new Error('Wrong passphrase for this backup — it was encrypted on another device, so enter the passphrase that device used');
+  }
+  return { key, salt, iterations, fingerprint: await syncKeyFingerprint(key), data };
+}
 /* SYNC-CRYPTO-END */
 
 // Railway sync: a self-hosted alternative to Gist sync (see server/).
@@ -3326,22 +3345,29 @@ const RailwaySync = {
     return this.send(baseUrl, token, data, expectedRevision);
   },
 
-  async pull(baseUrl, token) {
+  // The stored blob exactly as the server has it. A device that has not been
+  // set up with the passphrase yet needs the envelope's salt before it can
+  // derive the key, so it cannot go through the decrypt-on-pull path above.
+  async pullRaw(baseUrl, token) {
     const r = await fetch(`${baseUrl.replace(/\/+$/, '')}/api/sync?token=${encodeURIComponent(token)}`);
     if (!r.ok) throw new Error(`Sync server ${r.status}: ${(await r.text().catch(() => '')) || r.statusText}`);
     const j = await r.json();
     if (!j.data) throw new Error('No backup found for this token yet, push from another device first.');
-    const encrypted = isEncryptedSyncBlob(j.data);
-    let data = j.data;
+    return { data: j.data, revision: j.revision, encrypted: isEncryptedSyncBlob(j.data) };
+  },
+
+  async pull(baseUrl, token) {
+    const { data: raw, revision, encrypted } = await this.pullRaw(baseUrl, token);
+    let data = raw;
     if (encrypted) {
       if (!SyncCrypto.enabled()) {
-        const err = new Error('This backup is end-to-end encrypted. Open Settings → Sync → Railway and enable encryption with the passphrase you used on the other device.');
+        const err = new Error('This backup is end-to-end encrypted. Under SYNC ENCRYPTION, enter the passphrase you used on the other device — this device will adopt the backup\'s key and restore from it.');
         err.locked = true;
         throw err;
       }
-      data = await decryptSyncPayload(j.data, await SyncCrypto.requireKey());
+      data = await decryptSyncPayload(raw, await SyncCrypto.requireKey());
     }
-    return { data, revision: j.revision, encrypted };
+    return { data, revision, encrypted };
   },
 
   // Lightweight poll for auto-sync: timestamp, revision and whether the blob
@@ -3404,18 +3430,39 @@ const SyncCrypto = {
     }
   },
 
-  async enable(passphrase, { remember = true } = {}) {
-    const salt = newSyncSalt();
-    const iterations = SYNC_CRYPTO_ITERATIONS;
-    const key = await deriveSyncKey(passphrase, salt, iterations);
+  // `salt`/`iterations` adopt an existing backup's KDF parameters (see
+  // openSyncBackup) instead of minting a new salt, so a second device ends up
+  // with the same key the other device used.
+  async enable(passphrase, { remember = true, salt = null, iterations = null } = {}) {
+    const useSalt = salt || newSyncSalt();
+    const useIterations = Number(iterations) || SYNC_CRYPTO_ITERATIONS;
+    const key = await deriveSyncKey(passphrase, useSalt, useIterations);
     const fingerprint = await syncKeyFingerprint(key);
     localStorage.setItem(SYNC_CRYPTO_META_KEY, JSON.stringify({
-      v: 1, salt, iterations, fingerprint, remember: !!remember, createdAt: new Date().toISOString(),
+      v: 1, salt: useSalt, iterations: useIterations, fingerprint, remember: !!remember, createdAt: new Date().toISOString(),
     }));
     __syncKey = key;
     await this.persistKey(key, remember);
     window.dispatchEvent(new Event('hmm-sync-crypto-changed'));
     return fingerprint;
+  },
+
+  // Commits a key that came from an already-opened backup (openSyncBackup):
+  // the salt and fingerprint are the backup's own, so this device now derives
+  // and pushes with the same key as the device that wrote it.
+  async adopt(opened, { remember = true } = {}) {
+    if (!opened || !opened.key || !opened.salt || !opened.fingerprint) {
+      throw new Error('Nothing to adopt — open the backup with its passphrase first');
+    }
+    const iterations = Number(opened.iterations) || SYNC_CRYPTO_ITERATIONS;
+    localStorage.setItem(SYNC_CRYPTO_META_KEY, JSON.stringify({
+      v: 1, salt: opened.salt, iterations, fingerprint: opened.fingerprint,
+      remember: !!remember, createdAt: new Date().toISOString(), adoptedAt: new Date().toISOString(),
+    }));
+    __syncKey = opened.key;
+    await this.persistKey(opened.key, remember);
+    window.dispatchEvent(new Event('hmm-sync-crypto-changed'));
+    return opened.fingerprint;
   },
 
   async unlock(passphrase) {
@@ -5073,7 +5120,7 @@ Object.assign(window, {
   nextGroupSpeaker, parseDirectorChoice, normalizeGroupReplies,
   detectFontFormat, validateTextboxFont, isMonospaceMetrics, textboxFontMaxBytes,
   applyTextboxFont, textboxFontMetrics, TEXTBOX_FONT_MAX_BYTES,
-  SyncCrypto, isEncryptedSyncBlob, encryptSyncPayload, decryptSyncPayload,
+  SyncCrypto, isEncryptedSyncBlob, encryptSyncPayload, decryptSyncPayload, openSyncBackup,
   deriveSyncKey, syncKeyFingerprint, newSyncSalt,
   downloadCharJson, downloadCharPng,
   parseTextbox, expressionAt, resolveExpressionKey, expressionNameFromFilename, pitchForCharacter,
