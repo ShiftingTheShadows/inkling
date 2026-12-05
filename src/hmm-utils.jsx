@@ -3435,6 +3435,19 @@ const SyncCrypto = {
     window.dispatchEvent(new Event('hmm-sync-crypto-changed'));
   },
 
+  // Forgets this device's sync state — the passphrase meta, the remembered
+  // key and the revision/last-sync cursors — without touching characters,
+  // chats or the backup on the server. The escape hatch for a device whose
+  // key no longer matches the stored backup; re-setup starts from scratch.
+  reset() {
+    localStorage.removeItem(SYNC_CRYPTO_META_KEY);
+    localStorage.removeItem(SYNC_CRYPTO_KEY_KEY);
+    localStorage.removeItem('hmm_sync_revision');
+    localStorage.removeItem('hmm_railway_last_sync');
+    __syncKey = null;
+    window.dispatchEvent(new Event('hmm-sync-crypto-changed'));
+  },
+
   // Re-keying uploads first (via `push(envelope)`) and only then commits the
   // new salt/fingerprint, so a failed upload cannot leave this device holding a
   // key the server's copy is not encrypted with.

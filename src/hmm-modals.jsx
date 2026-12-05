@@ -3982,6 +3982,30 @@ function SyncModal({ onClose }) {
     setS('info', 'Locked. Auto-sync pauses until you unlock again — the key is gone from this browser.');
   };
 
+  // Local-only reset: a device that cannot decrypt the stored backup (or no
+  // longer reaches the right server) gets a clean slate to reconnect with,
+  // without risking characters, chats or the backup itself.
+  const doResetSync = () => {
+    const ok = window.confirm(
+      'Reset sync on this device?\n\n' +
+      'This forgets the sync server URL, token, auto-sync setting, passphrase setup, remembered key and last-seen revision here. ' +
+      'An MCP setup that uses this server is forgotten too.\n\n' +
+      'Your characters and chats stay on this device, and nothing on the sync server is deleted or changed.\n\n' +
+      'Re-enter the URL and token (and the passphrase you used on the other device) to reconnect.'
+    );
+    if (!ok) return;
+    ['hmm_railway_url', 'hmm_railway_token', 'hmm_railway_autosync', 'hmm_gh_token', 'hmm_gh_gist', 'hmm_sync_provider']
+      .forEach(k => localStorage.removeItem(k));
+    SyncCrypto.reset();
+    setRailwayUrl(''); setRailwayToken(''); setRailwayAutoSync(false);
+    setToken(''); setGistId(''); setProvider('gist');
+    setCryptoMeta(null); setCryptoUnlocked(false);
+    clearCryptoFields();
+    setKeys(GistSync.keysSummary());
+    notifyRailwayConfigChanged();
+    setS('success', 'Sync reset on this device — enter your server URL and token to reconnect. Nothing was deleted.');
+  };
+
   const doChangeCryptoPass = async (force = false) => {
     if (!railwayUrl.trim() || !railwayToken.trim()) {
       setS('error', 'Add the service URL and sync token first — changing the passphrase re-uploads the backup.');
@@ -4321,6 +4345,13 @@ function SyncModal({ onClose }) {
                   </div>
                 </div>
               )}
+
+              <div style={{ borderTop: '1px solid var(--border2)', marginTop: 14, paddingTop: 10, display: 'flex', gap: 10, flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between' }}>
+                <div style={{ fontSize: 10, color: 'var(--text3)', lineHeight: 1.6, maxWidth: 380 }}>
+                  Two devices that cannot read each other&apos;s backup? Reset this device&apos;s sync setup and reconnect — your data and the server copy stay put.
+                </div>
+                <button className="btn-secondary" onClick={doResetSync} disabled={busy} style={{ color: 'var(--danger)' }}>RESET SYNC ON THIS DEVICE</button>
+              </div>
             </div>
           )}
 
