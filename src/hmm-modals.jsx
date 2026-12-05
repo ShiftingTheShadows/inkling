@@ -2362,156 +2362,213 @@ EDIT RULES — this is an edit, not a rewrite:
 const AVATAR_CROP_VIEWPORT = 280;
 const AVATAR_CROP_OUTPUT = 640;
 
-// General crop dialog for images that are not avatars: chat attachments and
-// the character assist's reference image. Same pan/pinch/zoom gesture as the
-// avatar crop, but the viewport follows the source’s shape (or a chosen
-// preset) and the baked image keeps that shape at up to 1600px.
-const IMAGE_CROP_MAX_W = 300;
-const IMAGE_CROP_MAX_H = 240;
+// General crop dialog for images that are not avatars: chat attachments, the
+// character assist's reference image and greeting embeds. A crop box over the
+// whole image — drag its body to move it, any of the eight handles to resize
+// it, a ratio preset to constrain it — with everything outside it dimmed. The
+// box lives in image pixels, so the baked result is exactly what the frame
+// shows, at full resolution up to IMAGE_CROP_OUTPUT.
+const IMAGE_CROP_STAGE = { w: 320, h: 256 };
 const IMAGE_CROP_OUTPUT = 1600;
+const IMAGE_CROP_MIN_PX = 8;
+const IMAGE_CROP_HANDLES = ['nw', 'n', 'ne', 'e', 'se', 's', 'sw', 'w'];
 const IMAGE_CROP_ASPECTS = [
+  { id: 'free', label: 'FREE' },
   { id: 'orig', label: 'ORIGINAL' },
   { id: 'square', label: '1:1', ratio: 1 },
   { id: 'four-three', label: '4:3', ratio: 4 / 3 },
   { id: 'three-two', label: '3:2', ratio: 3 / 2 },
 ];
-function imageCropViewport(natural, aspectId) {
+// 0 means unconstrained; ORIGINAL follows the image's own shape.
+function imageCropRatio(natural, aspectId) {
   const preset = IMAGE_CROP_ASPECTS.find(a => a.id === aspectId);
-  const ratio = preset && preset.ratio ? preset.ratio : (natural.w || 1) / (natural.h || 1);
-  let w = IMAGE_CROP_MAX_W, h = w / ratio;
-  if (h > IMAGE_CROP_MAX_H) { h = IMAGE_CROP_MAX_H; w = h * ratio; }
-  return { w: Math.round(w), h: Math.round(h) };
+  if (preset && preset.ratio) return preset.ratio;
+  if (aspectId === 'orig') return (natural.w || 1) / (natural.h || 1);
+  return 0;
+}
+// Largest box with `ratio` that fits inside the image, centred.
+function imageCropFit(natural, ratio) {
+  let w = natural.w, h = natural.h;
+  if (ratio) {
+    h = w / ratio;
+    if (h > natural.h) { h = natural.h; w = h * ratio; }
+  }
+  return { x: (natural.w - w) / 2, y: (natural.h - h) / 2, w, h };
+}
+const IMAGE_CROP_HANDLE_CURSOR = {
+  n: 'ns-resize', s: 'ns-resize', e: 'ew-resize', w: 'ew-resize',
+  nw: 'nwse-resize', se: 'nwse-resize', ne: 'nesw-resize', sw: 'nesw-resize',
+};
+function imageCropHandleStyle(id) {
+  const size = 14, half = size / 2;
+  const spot = {
+    nw: { left: -half, top: -half },
+    n: { left: '50%', top: -half, marginLeft: -half },
+    ne: { right: -half, top: -half },
+    e: { right: -half, top: '50%', marginTop: -half },
+    se: { right: -half, bottom: -half },
+    s: { left: '50%', bottom: -half, marginLeft: -half },
+    sw: { left: -half, bottom: -half },
+    w: { left: -half, top: '50%', marginTop: -half },
+  }[id];
+  return {
+    position: 'absolute', width: size, height: size, background: '#fff', boxSizing: 'border-box',
+    border: '1px solid rgba(0,0,0,0.45)', cursor: IMAGE_CROP_HANDLE_CURSOR[id], touchAction: 'none', ...spot,
+  };
 }
 
 function ImageCropModal({ src, onCancel, onConfirm, onSkip, title = 'CROP IMAGE', confirmLabel = 'USE IMAGE' }) {
   const imgRef = useRef(null);
   const [ready, setReady] = useState(false);
   const [natural, setNatural] = useState({ w: 1, h: 1 });
-  const [aspect, setAspect] = useState('orig');
-  const [zoom, setZoom] = useState(1);
-  const [pos, setPos] = useState({ x: 0, y: 0 });
+  const [crop, setCrop] = useState({ x: 0, y: 0, w: 1, h: 1 });
+  const [aspect, setAspect] = useState('free');
   const dragRef = useRef(null);
-  const pointersRef = useRef(new Map());
-  const pinchRef = useRef(null);
 
-  const view = imageCropViewport(natural, aspect);
-  const baseScale = Math.max(view.w / natural.w, view.h / natural.h);
-  const scale = baseScale * zoom;
-  const scaledW = natural.w * scale, scaledH = natural.h * scale;
-  const clamp = (x, y, w = scaledW, h = scaledH) => ({
-    x: Math.min(0, Math.max(view.w - w, x)),
-    y: Math.min(0, Math.max(view.h - h, y)),
-  });
-  const centred = (s, v = view) => ({ x: (v.w - natural.w * s) / 2, y: (v.h - natural.h * s) / 2 });
+  const stage = IMAGE_CROP_STAGE;
+  // The image is letterboxed inside the stage; the crop box and every pointer
+  // delta are converted through this one scale.
+  const scale = Math.min(stage.w / natural.w, stage.h / natural.h);
+  const dispW = natural.w * scale, dispH = natural.h * scale;
+  const originX = (stage.w - dispW) / 2, originY = (stage.h - dispH) / 2;
+  const ratio = imageCropRatio(natural, aspect);
+  const minSize = Math.max(IMAGE_CROP_MIN_PX, Math.min(natural.w, natural.h) * 0.03);
+  const box = { x: originX + crop.x * scale, y: originY + crop.y * scale, w: crop.w * scale, h: crop.h * scale };
 
   const onImgLoad = e => {
     const w = e.target.naturalWidth || 1, h = e.target.naturalHeight || 1;
-    const v = imageCropViewport({ w, h }, 'orig');
-    const s = Math.max(v.w / w, v.h / h);
     setNatural({ w, h });
-    setZoom(1);
-    setPos({ x: (v.w - w * s) / 2, y: (v.h - h * s) / 2 });
+    setCrop({ x: 0, y: 0, w, h });
     setReady(true);
   };
 
   const chooseAspect = id => {
     setAspect(id);
-    if (!ready) return;
-    const v = imageCropViewport(natural, id);
-    const s = Math.max(v.w / natural.w, v.h / natural.h);
-    setZoom(1);
-    setPos({ x: (v.w - natural.w * s) / 2, y: (v.h - natural.h * s) / 2 });
+    if (ready) setCrop(imageCropFit(natural, imageCropRatio(natural, id)));
   };
 
   const resetCrop = () => {
     if (!ready) return;
-    setZoom(1);
-    setPos(centred(baseScale));
+    setAspect('free');
+    setCrop({ x: 0, y: 0, w: natural.w, h: natural.h });
+  };
+
+  // Resize around the edge or corner opposite the handle. dx/dy are already in
+  // image pixels. A ratio keeps whichever dimension the drag grew larger in.
+  const resizeCrop = (handle, start, dx, dy) => {
+    const min = minSize;
+    const right = start.x + start.w, bottom = start.y + start.h;
+    if (handle.length === 2) {
+      const ax = handle.includes('w') ? right : start.x;
+      const ay = handle.includes('n') ? bottom : start.y;
+      const px = (handle.includes('w') ? start.x : right) + dx;
+      const py = (handle.includes('n') ? start.y : bottom) + dy;
+      let w = Math.max(min, Math.abs(px - ax));
+      let h = Math.max(min, Math.abs(py - ay));
+      if (ratio) { if (w / h > ratio) h = w / ratio; else w = h * ratio; }
+      const maxW = handle.includes('w') ? ax : natural.w - ax;
+      const maxH = handle.includes('n') ? ay : natural.h - ay;
+      if (w > maxW) { w = maxW; if (ratio) h = w / ratio; }
+      if (h > maxH) { h = maxH; if (ratio) w = h * ratio; }
+      if (w < min || h < min) return start;
+      return { x: handle.includes('w') ? ax - w : ax, y: handle.includes('n') ? ay - h : ay, w, h };
+    }
+    if (handle === 'w' || handle === 'e') {
+      const w = Math.max(min, Math.min(handle === 'w' ? right : natural.w - start.x, start.w + (handle === 'w' ? -dx : dx)));
+      const h = ratio ? Math.max(min, Math.min(natural.h - start.y, w / ratio)) : start.h;
+      const ww = ratio ? h * ratio : w;
+      return { x: handle === 'w' ? right - ww : start.x, y: start.y, w: ww, h: ratio ? h : start.h };
+    }
+    const h = Math.max(min, Math.min(handle === 'n' ? bottom : natural.h - start.y, start.h + (handle === 'n' ? -dy : dy)));
+    const w = ratio ? Math.max(min, Math.min(natural.w - start.x, h * ratio)) : start.w;
+    const hh = ratio ? w / ratio : h;
+    return { x: start.x, y: handle === 'n' ? bottom - hh : start.y, w: ratio ? w : start.w, h: hh };
   };
 
   const onPointerDown = e => {
+    if (!ready) return;
+    const handleEl = e.target.closest ? e.target.closest('[data-crop-handle]') : null;
+    const bodyEl = e.target.closest ? e.target.closest('[data-crop-body]') : null;
+    if (!handleEl && !bodyEl) return;
     e.currentTarget.setPointerCapture?.(e.pointerId);
-    pointersRef.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
-    if (pointersRef.current.size === 2) {
-      const [a, b] = [...pointersRef.current.values()];
-      const box = e.currentTarget.getBoundingClientRect();
-      pinchRef.current = {
-        dist: Math.hypot(a.x - b.x, a.y - b.y) || 1,
-        zoom, pos,
-        cx: (a.x + b.x) / 2 - box.left,
-        cy: (a.y + b.y) / 2 - box.top,
-      };
-      dragRef.current = null;
-      return;
-    }
-    dragRef.current = { startX: e.clientX, startY: e.clientY, origX: pos.x, origY: pos.y };
+    dragRef.current = handleEl
+      ? { mode: 'resize', handle: handleEl.dataset.cropHandle, startX: e.clientX, startY: e.clientY, start: crop }
+      : { mode: 'move', startX: e.clientX, startY: e.clientY, start: crop };
+    e.preventDefault();
   };
   const onPointerMove = e => {
-    if (pointersRef.current.has(e.pointerId)) pointersRef.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
-    if (pinchRef.current && pointersRef.current.size >= 2) {
-      const [a, b] = [...pointersRef.current.values()];
-      const dist = Math.hypot(a.x - b.x, a.y - b.y) || 1;
-      const p = pinchRef.current;
-      const z = avatarCropZoom(p.zoom, p.dist, dist);
-      const ratio = z / p.zoom;
-      setZoom(z);
-      setPos(clamp(
-        p.cx - (p.cx - p.pos.x) * ratio,
-        p.cy - (p.cy - p.pos.y) * ratio,
-        natural.w * baseScale * z, natural.h * baseScale * z,
-      ));
-      return;
-    }
-    if (!dragRef.current) return;
-    const dx = e.clientX - dragRef.current.startX, dy = e.clientY - dragRef.current.startY;
-    setPos(clamp(dragRef.current.origX + dx, dragRef.current.origY + dy));
+    const d = dragRef.current;
+    if (!d) return;
+    const dx = (e.clientX - d.startX) / scale, dy = (e.clientY - d.startY) / scale;
+    if (d.mode === 'resize') { setCrop(resizeCrop(d.handle, d.start, dx, dy)); return; }
+    setCrop({
+      x: Math.max(0, Math.min(natural.w - d.start.w, d.start.x + dx)),
+      y: Math.max(0, Math.min(natural.h - d.start.h, d.start.y + dy)),
+      w: d.start.w, h: d.start.h,
+    });
   };
   const onPointerUp = e => {
-    pointersRef.current.delete(e.pointerId);
-    if (pointersRef.current.size < 2) pinchRef.current = null;
-    if (pointersRef.current.size === 0) dragRef.current = null;
-  };
-
-  const onZoom = e => {
-    const z = Number(e.target.value);
-    const cx = view.w / 2, cy = view.h / 2;
-    const oldScale = baseScale * zoom, newScale = baseScale * z;
-    const nx = cx - (cx - pos.x) * (newScale / oldScale);
-    const ny = cy - (cy - pos.y) * (newScale / oldScale);
-    setZoom(z);
-    setPos(clamp(nx, ny, natural.w * newScale, natural.h * newScale));
+    dragRef.current = null;
+    try { e.currentTarget.releasePointerCapture?.(e.pointerId); } catch { /* already released */ }
   };
 
   const confirm = () => {
-    const s = baseScale * zoom;
-    const sx = -pos.x / s, sy = -pos.y / s;
-    const sw = view.w / s, sh = view.h / s;
-    const fit = Math.min(1, IMAGE_CROP_OUTPUT / Math.max(sw, sh));
-    const w = Math.max(1, Math.round(sw * fit)), h = Math.max(1, Math.round(sh * fit));
+    if (!ready) return;
+    // Bake exactly the selected pixels, at up to IMAGE_CROP_OUTPUT on the long
+    // edge, so a crop never upscales a small picture into mush.
+    const sw = Math.max(1, Math.round(crop.w)), sh = Math.max(1, Math.round(crop.h));
+    const out = Math.min(1, IMAGE_CROP_OUTPUT / Math.max(sw, sh));
+    const w = Math.max(1, Math.round(sw * out)), h = Math.max(1, Math.round(sh * out));
     const canvas = document.createElement('canvas');
     canvas.width = w; canvas.height = h;
-    canvas.getContext('2d').drawImage(imgRef.current, sx, sy, sw, sh, 0, 0, w, h);
+    canvas.getContext('2d').drawImage(imgRef.current, crop.x, crop.y, crop.w, crop.h, 0, 0, w, h);
     onConfirm(canvas.toDataURL('image/webp', 0.9));
   };
 
   return (
     <div className="modal-overlay" onClick={e => e.target === e.currentTarget && onCancel()}>
-      <div className="modal" style={{ maxWidth: 360 }}>
+      <div className="modal" style={{ maxWidth: 384 }}>
         <div className="modal-header">
           <span className="modal-title">{title}</span>
           <button className="modal-close" onClick={onCancel}>×</button>
         </div>
-        <div className="modal-body" style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 12 }}>
+        <div className="modal-body" style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+          <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 9, color: 'var(--text3)', letterSpacing: '0.1em' }}>
+            <span>DRAG THE FRAME · DRAG A HANDLE TO RESIZE</span>
+            <span>{ready ? `${Math.round(crop.w)} × ${Math.round(crop.h)}` : '…'}</span>
+          </div>
           <div
-            style={{ width: view.w, height: view.h, overflow: 'hidden', position: 'relative', background: 'var(--surface3)', border: '1px solid var(--border2)', cursor: dragRef.current ? 'grabbing' : 'grab', touchAction: 'none' }}
-            onPointerDown={onPointerDown} onPointerMove={onPointerMove} onPointerUp={onPointerUp} onPointerLeave={onPointerUp}
-            onPointerCancel={onPointerUp} onDoubleClick={resetCrop}
-            title="Drag to reposition · pinch or slide to zoom · double-click to reset"
+            style={{
+              width: stage.w, height: stage.h, position: 'relative', overflow: 'hidden', alignSelf: 'center',
+              background: 'var(--surface3)', border: '1px solid var(--border2)', touchAction: 'none', userSelect: 'none',
+            }}
+            onPointerDown={onPointerDown} onPointerMove={onPointerMove}
+            onPointerUp={onPointerUp} onPointerCancel={onPointerUp}
+            title="Drag the frame to move it, a handle to resize it"
           >
             <img
-              ref={imgRef} src={src} onLoad={onImgLoad} alt="Crop preview" draggable={false}
-              style={{ position: 'absolute', left: pos.x, top: pos.y, width: scaledW, height: scaledH, maxWidth: 'none', opacity: ready ? 1 : 0, userSelect: 'none' }}
+              ref={imgRef} src={src} onLoad={onImgLoad} alt="Image being cropped" draggable={false}
+              style={{
+                position: 'absolute', left: originX, top: originY, width: dispW, height: dispH,
+                maxWidth: 'none', opacity: ready ? 1 : 0.001, pointerEvents: 'none',
+              }}
             />
+            {ready && (
+              <div
+                data-crop-body="1"
+                style={{
+                  position: 'absolute', left: box.x, top: box.y, width: box.w, height: box.h, cursor: 'move',
+                  border: '1px solid #fff', boxShadow: '0 0 0 9999px rgba(0,0,0,0.55)',
+                  outline: '1px solid rgba(0,0,0,0.4)',
+                }}
+              >
+                <div style={{ position: 'absolute', left: '33.333%', top: 0, bottom: 0, width: 1, background: 'rgba(255,255,255,0.4)' }} />
+                <div style={{ position: 'absolute', left: '66.666%', top: 0, bottom: 0, width: 1, background: 'rgba(255,255,255,0.4)' }} />
+                <div style={{ position: 'absolute', top: '33.333%', left: 0, right: 0, height: 1, background: 'rgba(255,255,255,0.4)' }} />
+                <div style={{ position: 'absolute', top: '66.666%', left: 0, right: 0, height: 1, background: 'rgba(255,255,255,0.4)' }} />
+                {IMAGE_CROP_HANDLES.map(h => <div key={h} data-crop-handle={h} style={imageCropHandleStyle(h)} />)}
+              </div>
+            )}
           </div>
           <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', justifyContent: 'center' }}>
             {IMAGE_CROP_ASPECTS.map(a => (
@@ -2521,17 +2578,15 @@ function ImageCropModal({ src, onCancel, onConfirm, onSkip, title = 'CROP IMAGE'
                 onClick={() => chooseAspect(a.id)}
               >{a.label}</button>
             ))}
+            <button type="button" className="btn-secondary btn-sm" onClick={resetCrop} title="Select the whole image">RESET</button>
           </div>
-          <div style={{ width: '100%', display: 'flex', alignItems: 'center', gap: 10 }}>
-            <span style={{ fontSize: 9, color: 'var(--text3)', letterSpacing: '0.1em' }}>ZOOM</span>
-            <input type="range" className="form-range" min={AVATAR_CROP_MIN_ZOOM} max={AVATAR_CROP_MAX_ZOOM} step={0.01} value={zoom} onChange={onZoom} style={{ flex: 1 }} />
-            <button type="button" className="btn-secondary btn-sm" onClick={resetCrop} title="Centre the image at its original size">RESET</button>
+          <div className="form-hint" style={{ margin: 0 }}>
+            Drag inside the frame to move it, or any handle to resize it. SKIP CROP keeps the whole image.
           </div>
-          <div className="form-hint" style={{ textAlign: 'center', margin: 0 }}>Drag to reposition · pinch or slide to zoom · double-click to reset</div>
         </div>
         <div className="modal-footer">
           <button className="btn-secondary" onClick={onCancel}>CANCEL</button>
-          {onSkip && <button className="btn-secondary" onClick={onSkip} title="Attach the image without cropping">SKIP CROP</button>}
+          {onSkip && <button className="btn-secondary" onClick={onSkip} title="Use the image without cropping">SKIP CROP</button>}
           <button className="btn-primary" onClick={confirm} disabled={!ready}>{confirmLabel}</button>
         </div>
       </div>
@@ -2815,6 +2870,9 @@ function CharEditorModal({ editId, onClose }) {
   // freeimage.host by default) and appends a markdown image link to the
   // greeting text, instead of a manual upload-then-paste flow.
   const [greetingUploading, setGreetingUploading] = useState(null); // target being uploaded, or null
+  // A picked/dropped greeting image waits here for the crop dialog instead of
+  // uploading straight away, so it can be framed before it is embedded.
+  const [greetingCrop, setGreetingCrop] = useState(null); // { src, file, target }
   const greetingFileRef = useRef(null);
   const greetingUploadTargetRef = useRef('first');
 
@@ -2845,6 +2903,25 @@ function CharEditorModal({ editId, onClose }) {
     }
   };
 
+  // The crop comes back as a webp data URL; the upload route wants a File.
+  const cropToFile = (url, name) => {
+    const [head, b64] = String(url).split(',');
+    const type = (head.match(/data:([^;]+)/) || [])[1] || 'image/webp';
+    const bin = atob(b64 || '');
+    const bytes = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+    return new File([bytes], name || 'greeting.webp', { type });
+  };
+
+  // Greeting embeds are cropped first, so a picture dropped onto a greeting is
+  // framed instead of landing at whatever shape the file happened to have.
+  const pickGreetingImage = (file, target) => {
+    if (!file || !file.type.startsWith('image/')) { ctx.addToast('Please choose an image file', 'error'); return; }
+    const reader = new FileReader();
+    reader.onload = ev => setGreetingCrop({ src: ev.target.result, file, target });
+    reader.readAsDataURL(file);
+  };
+
   const handleGreetingFilePick = target => {
     greetingUploadTargetRef.current = target;
     greetingFileRef.current?.click();
@@ -2852,12 +2929,12 @@ function CharEditorModal({ editId, onClose }) {
   const handleGreetingFileChange = e => {
     const file = e.target.files?.[0];
     e.target.value = '';
-    if (file) uploadGreetingImage(file, greetingUploadTargetRef.current);
+    if (file) pickGreetingImage(file, greetingUploadTargetRef.current);
   };
   const handleGreetingDrop = (e, target) => {
     e.preventDefault();
     const file = e.dataTransfer.files?.[0];
-    if (file) uploadGreetingImage(file, target);
+    if (file) pickGreetingImage(file, target);
   };
 
   const handleFile = e => {
@@ -3292,6 +3369,20 @@ function CharEditorModal({ editId, onClose }) {
         </div>
       </div>
       {cropSrc && <AvatarCropModal src={cropSrc} onCancel={() => setCropSrc(null)} onConfirm={url => { setAvatarPreview(url); set('avatar', url); setCropSrc(null); }} />}
+      {greetingCrop && (
+        <ImageCropModal
+          src={greetingCrop.src}
+          title="CROP GREETING IMAGE"
+          confirmLabel="UPLOAD IMAGE"
+          onCancel={() => setGreetingCrop(null)}
+          onSkip={() => { const c = greetingCrop; setGreetingCrop(null); uploadGreetingImage(c.file, c.target); }}
+          onConfirm={url => {
+            const c = greetingCrop; setGreetingCrop(null);
+            const base = (c.file.name || 'greeting').replace(/\.[^.]+$/, '') || 'greeting';
+            uploadGreetingImage(cropToFile(url, `${base}.webp`), c.target);
+          }}
+        />
+      )}
     </div>
   );
 }
@@ -5132,4 +5223,4 @@ function ShortcutSheetModal({ onClose }) {
   );
 }
 
-Object.assign(window, { ToastStack, CommandPalette, SettingsModal, CharEditorModal, GroupEditorModal, ImportModal, HistoryModal, PersonasModal, SyncModal, LorebookModal, ChangelogModal, ContextInspectorModal, ShortcutSheetModal, ImageCropModal });
+Object.assign(window, { ToastStack, CommandPalette, SettingsModal, CharEditorModal, GroupEditorModal, ImportModal, HistoryModal, PersonasModal, SyncModal, LorebookModal, ChangelogModal, ContextInspectorModal, ImageCropModal, ShortcutSheetModal });
