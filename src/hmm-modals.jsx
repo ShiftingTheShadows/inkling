@@ -53,11 +53,21 @@ const OPENROUTER_MODELS = [
   ['mistralai/mistral-large-2512',        'Mistral Large 2512'],
 ];
 
+// Curated UncensoredLabs picks (ids verified against uncensoredlabs.dev/v1/models, 2026-12)
+const UNCENSOREDLABS_MODELS = [
+  ['deepseek-v4.1-flash-1017-abliterated', 'DeepSeek V4.1 Flash 1017 Abliterated (recommended)'],
+  ['deepseek-v4.1-flash-abliterated-fast', 'DeepSeek V4.1 Flash Fast Abliterated'],
+  ['glm-5.3-flash-abliterated',            'GLM-5.3 Flash Abliterated'],
+  ['glm-5.3-abliterated',                  'GLM-5.3 Abliterated'],
+  ['kimi-k3.1-pro-abliterated',            'Kimi K3.1 Pro Abliterated'],
+];
+
 // One-click starting points for OpenAI-compatible providers. Picking one fills
 // the endpoint and a model id; the key is left alone. A hand-typed endpoint
 // simply shows as "Custom".
 const PROVIDER_PRESETS = [
   ['__custom', 'Custom / already set', ''],
+  ['uncensoredlabs', 'UncensoredLabs (uncensored / abliterated)', 'https://uncensoredlabs.dev', 'deepseek-v4.1-flash-1017-abliterated'],
   ['openai', 'OpenAI', 'https://api.openai.com/v1', 'gpt-4o-mini'],
   ['gemini', 'Google Gemini', 'https://generativelanguage.googleapis.com/v1beta/openai', 'gemini-2.5-flash'],
   ['groq', 'Groq', 'https://api.groq.com/openai/v1', 'llama-3.3-70b-versatile'],
@@ -519,12 +529,23 @@ function SettingsModal({ onClose }) {
     setProbe({ busy: true });
     setProbe(await testProvider(form));
   };
-  // Live OpenRouter catalogue (A5): the curated list rots, the public API does
-  // not. Loaded on demand so opening Settings costs no request.
+  // Live provider catalogues (A5): the curated lists rot, the public
+  // /v1/models endpoints do not. Loaded on demand so opening Settings costs no
+  // request. OpenRouter and UncensoredLabs both answer without a key.
   const [orModels, setOrModels] = useState(null);
-  const [orBusy, setOrBusy] = useState(false);
-  const loadModels = async () => {
-    setOrBusy(true);
+  const [ulModels, setUlModels] = useState(null);
+  const [modelsBusy, setModelsBusy] = useState('');
+  // A8: remember each model's real context window for the context meter and
+  // auto-summarize. Merged, so older entries survive a partial catalogue.
+  const cacheContexts = rows => {
+    try {
+      const known = JSON.parse(localStorage.getItem('hmm_model_contexts') || '{}') || {};
+      rows.forEach(m => { if (m.id && m.context_length) known[m.id] = m.context_length; });
+      localStorage.setItem('hmm_model_contexts', JSON.stringify(known));
+    } catch {}
+  };
+  const loadOpenRouterModels = async () => {
+    setModelsBusy('openrouter');
     try {
       const r = await fetch('https://openrouter.ai/api/v1/models');
       if (!r.ok) throw new Error(`HTTP ${r.status}`);
@@ -535,18 +556,33 @@ function SettingsModal({ onClose }) {
         return [m.id, [m.name || m.id, ctxLen, price].filter(Boolean).join(' · ')];
       }).filter(([id]) => id).sort((a, b) => a[1].localeCompare(b[1]));
       if (!list.length) throw new Error('empty list');
-      // A8: remember each model's real context window for the context meter and
-      // auto-summarize. Merged, so older entries survive a partial catalogue.
-      try {
-        const known = JSON.parse(localStorage.getItem('hmm_model_contexts') || '{}') || {};
-        (j.data || []).forEach(m => { if (m.id && m.context_length) known[m.id] = m.context_length; });
-        localStorage.setItem('hmm_model_contexts', JSON.stringify(known));
-      } catch {}
+      cacheContexts(j.data || []);
       setOrModels(list);
       ctx.addToast(`${list.length} live models loaded`, 'success');
     } catch (e) {
       ctx.addToast(`Could not load live models: ${e.message}`, 'error');
-    } finally { setOrBusy(false); }
+    } finally { setModelsBusy(''); }
+  };
+  const loadUncensoredModels = async () => {
+    setModelsBusy('uncensoredlabs');
+    try {
+      const r = await fetch('https://uncensoredlabs.dev/v1/models');
+      if (!r.ok) throw new Error(`HTTP ${r.status}`);
+      const j = await r.json();
+      const list = (j.data || []).map(m => {
+        const ctxLen = m.context_length ? `${Math.round(m.context_length / 1000)}k ctx` : '';
+        // Pricing arrives as nano-dollars per million tokens.
+        const nano = Number(m.pricing?.input_nano_per_million);
+        const price = nano ? `$${(nano / 1e9).toFixed(2)}/M in` : '';
+        return [m.id, [m.name || m.id, ctxLen, price].filter(Boolean).join(' · ')];
+      }).filter(([id]) => id).sort((a, b) => a[1].localeCompare(b[1]));
+      if (!list.length) throw new Error('empty list');
+      cacheContexts(j.data || []);
+      setUlModels(list);
+      ctx.addToast(`${list.length} live models loaded`, 'success');
+    } catch (e) {
+      ctx.addToast(`Could not load live models: ${e.message}`, 'error');
+    } finally { setModelsBusy(''); }
   };
   const [snap, setSnap] = useState(() => S.snapshot());
   const [trash, setTrash] = useState(() => S.trash());
@@ -569,6 +605,11 @@ function SettingsModal({ onClose }) {
     const preset = PROVIDER_PRESETS.find(p => p[0] === id);
     if (preset && preset[2]) setProf({ endpoint: preset[2], model: preset[3] });
   };
+  // Providers with a curated + live model picker instead of a free-text id.
+  const liveList = form.provider === 'openrouter' ? (orModels || OPENROUTER_MODELS)
+    : form.provider === 'uncensoredlabs' ? (ulModels || UNCENSOREDLABS_MODELS) : null;
+  const loadLiveModels = form.provider === 'openrouter' ? loadOpenRouterModels : loadUncensoredModels;
+  const modelsBusyHere = modelsBusy === form.provider;
 
   const save = () => { ctx.saveSettings(form); onClose(); ctx.addToast('Settings saved', 'success'); };
 
@@ -614,10 +655,11 @@ function SettingsModal({ onClose }) {
               <select className="form-select" value={form.provider || 'claude'} onChange={e => set('provider', e.target.value)}>
                 <option value="claude">Claude (built-in)</option>
                 <option value="openrouter">OpenRouter</option>
+                <option value="uncensoredlabs">UncensoredLabs (uncensored / abliterated models)</option>
                 <option value="local">Local (Ollama / LM Studio)</option>
                 <option value="custom">Custom OpenAI-compatible endpoint</option>
               </select>
-              <div className="form-hint">Switch between the built-in Claude, OpenRouter's 200+ models, or your own local model server.</div>
+              <div className="form-hint">Switch between the built-in Claude, OpenRouter's 200+ models, UncensoredLabs' uncensored models, or your own local model server.</div>
             </div>
 
             <div className="form-group">
@@ -627,6 +669,7 @@ function SettingsModal({ onClose }) {
                   <option value="">Same provider</option>
                   <option value="claude">Claude</option>
                   <option value="openrouter">OpenRouter</option>
+                  <option value="uncensoredlabs">UncensoredLabs</option>
                   <option value="local">Local</option>
                   <option value="custom">Custom</option>
                 </select>
@@ -635,7 +678,7 @@ function SettingsModal({ onClose }) {
               <div className="form-hint">Used for assists, summaries and character generation. Blank = the chat model everywhere.</div>
             </div>
 
-            {(form.provider === 'openrouter' || form.provider === 'custom' || form.provider === 'local') && (
+            {(form.provider === 'openrouter' || form.provider === 'uncensoredlabs' || form.provider === 'custom' || form.provider === 'local') && (
               <>
                 <div className="form-group">
                   <label className="form-label">PRESET</label>
@@ -649,11 +692,12 @@ function SettingsModal({ onClose }) {
                   <input className="form-input" value={prof.endpoint || ''} onChange={e => setProf({ endpoint: e.target.value })}
                     placeholder={
                       form.provider === 'openrouter' ? 'https://openrouter.ai/api' :
+                      form.provider === 'uncensoredlabs' ? 'https://uncensoredlabs.dev' :
                       form.provider === 'local' ? 'http://localhost:11434  (Ollama) or http://localhost:1234  (LM Studio)' :
                       'https://your-endpoint.example/api'
                     }
                   />
-                  <div className="form-hint">{form.provider === 'openrouter' ? 'Quick fill: https://openrouter.ai/api' : 'OpenAI /v1/chat/completions format expected.'}</div>
+                  <div className="form-hint">{form.provider === 'openrouter' ? 'Quick fill: https://openrouter.ai/api' : form.provider === 'uncensoredlabs' ? 'Quick fill: https://uncensoredlabs.dev — /v1/chat/completions is added for you.' : 'OpenAI /v1/chat/completions format expected.'}</div>
                   {form.provider === 'local' && (
                     <button className="btn-secondary btn-sm" style={{ marginTop: 8 }} onClick={() => { ctx.saveSettings(form); ctx.openModal('local-models'); }}>MANAGE LOCAL MODELS (OLLAMA) →</button>
                   )}
@@ -661,30 +705,31 @@ function SettingsModal({ onClose }) {
                 <div className="form-group">
                   <label className="form-label">API KEY {form.provider === 'local' ? '(optional)' : ''}</label>
                   <input type="password" className="form-input" value={prof.key || ''} onChange={e => setProf({ key: e.target.value })}
-                    placeholder={form.provider === 'openrouter' ? 'sk-or-v1-...' : form.provider === 'local' ? 'leave blank for Ollama' : 'your API key'} />
+                    placeholder={form.provider === 'openrouter' ? 'sk-or-v1-...' : form.provider === 'uncensoredlabs' ? 'your UncensoredLabs API key' : form.provider === 'local' ? 'leave blank for Ollama' : 'your API key'} />
                   {form.provider === 'openrouter' && <div className="form-hint">Get a key at <span style={{ color: 'var(--accent2)' }}>openrouter.ai/keys</span></div>}
+                  {form.provider === 'uncensoredlabs' && <div className="form-hint">Get a key at <span style={{ color: 'var(--accent2)' }}>uncensoredlabs.dev/dashboard/keys</span></div>}
                 </div>
-                {form.provider === 'openrouter' ? (
+                {liveList ? (
                   <div className="form-group">
                     <label className="form-label">MODEL</label>
                     <select
                       className="form-select"
-                      value={(orModels || OPENROUTER_MODELS).some(([v]) => v === prof.model) ? prof.model : '__custom'}
+                      value={liveList.some(([v]) => v === prof.model) ? prof.model : '__custom'}
                       onChange={e => setProf({ model: e.target.value === '__custom' ? '' : e.target.value })}
                     >
-                      {(orModels || OPENROUTER_MODELS).map(([v, l]) => <option key={v} value={v}>{l}</option>)}
+                      {liveList.map(([v, l]) => <option key={v} value={v}>{l}</option>)}
                       <option value="__custom">Custom model ID…</option>
                     </select>
-                    {!orModels && (
-                      <button className="btn-secondary btn-sm" style={{ marginTop: 8 }} disabled={orBusy} onClick={loadModels}>
-                        {orBusy ? 'LOADING…' : 'LOAD LIVE MODEL LIST'}
+                    {!(form.provider === 'openrouter' ? orModels : ulModels) && (
+                      <button className="btn-secondary btn-sm" style={{ marginTop: 8 }} disabled={modelsBusyHere} onClick={loadLiveModels}>
+                        {modelsBusyHere ? 'LOADING…' : 'LOAD LIVE MODEL LIST'}
                       </button>
                     )}
-                    {!((orModels || OPENROUTER_MODELS).some(([v]) => v === prof.model)) && (
+                    {!liveList.some(([v]) => v === prof.model) && (
                       <input className="form-input" style={{ marginTop: 6 }} value={prof.model || ''} onChange={e => setProf({ model: e.target.value })}
-                        placeholder="vendor/model-id, e.g. anthropic/claude-sonnet-5" />
+                        placeholder={form.provider === 'uncensoredlabs' ? 'model-id, e.g. deepseek-v4.1-flash-1017-abliterated' : 'vendor/model-id, e.g. anthropic/claude-sonnet-5'} />
                     )}
-                    <div className="form-hint">Browse at <span style={{ color: 'var(--accent2)' }}>openrouter.ai/models</span> — pick Custom to paste any model ID.</div>
+                    <div className="form-hint">Browse at <span style={{ color: 'var(--accent2)' }}>{form.provider === 'uncensoredlabs' ? 'uncensoredlabs.dev/models' : 'openrouter.ai/models'}</span> — pick Custom to paste any model ID.</div>
                   </div>
                 ) : (
                   <div className="form-group">

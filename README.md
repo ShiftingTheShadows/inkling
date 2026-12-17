@@ -19,7 +19,7 @@ poke around, fork it, steal whatever's useful. No support is promised.
 - **AI Assist**: write-for-me, enhance draft, continue, and impersonate, powered by
   the same model you're chatting with.
 - **Multiple providers**: the built-in Claude proxy (`api/anthropic.js`), OpenRouter,
-  or any local/self-hosted OpenAI-compatible endpoint (Ollama, LM Studio, etc).
+  UncensoredLabs, or any local/self-hosted OpenAI-compatible endpoint (Ollama, LM Studio, etc).
 - **Theming**: a dozen built-in themes, plus a custom background image (animated GIFs
   supported) and raw CSS injection for anything the built-in themes don't cover.
 - **Sync**: back up and restore everything (characters, chats, personas, lorebook,

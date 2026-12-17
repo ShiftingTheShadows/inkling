@@ -573,6 +573,7 @@ const S = {
     const saved = { ...__get('hmm_settings', {}) };
     const DEFAULT_PROVIDERS = {
       openrouter: { endpoint: 'https://openrouter.ai/api', key: '', model: 'anthropic/claude-sonnet-5' },
+      uncensoredlabs: { endpoint: 'https://uncensoredlabs.dev', key: '', model: 'deepseek-v4.1-flash-1017-abliterated' },
       local: { endpoint: '', key: '', model: 'llama3' },
       custom: { endpoint: '', key: '', model: '' },
     };
@@ -615,7 +616,7 @@ const S = {
       imageHostEndpoint: '', // F41: only used by the custom host; must be a public https URL
       theme: 'terminal',
       avatarScale: 1, // 0.4 (tiny) – 2.5 (huge)
-      provider: 'claude', // 'claude' | 'openrouter' | 'local' | 'custom'
+      provider: 'claude', // 'claude' | 'openrouter' | 'uncensoredlabs' | 'local' | 'custom'
       assistStyleGuidelines: '',
       assistGuidelines: '', // the per-use GUIDELINES box in the assist panel; persisted so it's not retyped
       charFormatTemplate: 'plain', // 'plain' | 'w++' | 'boostyle' — character generator only
@@ -704,6 +705,13 @@ const S = {
 // Changelog: newest entry first. Bump the top `version` (a date works
 // fine) whenever entries are added so returning users get an auto-popup.
 const CHANGELOG = [
+  {
+    version: '2026-12-17',
+    date: 'Dec 17, 2026',
+    items: [
+      'New: UncensoredLabs is a built-in provider. Pick it under PROVIDER in Settings → API CONFIGURATION, paste a key from uncensoredlabs.dev/dashboard/keys, and pick an abliterated model. LOAD LIVE MODEL LIST pulls its current catalogue with context size and price, and the key stays on this device like the others.',
+    ],
+  },
   {
     version: '2026-11-29',
     date: 'Nov 29, 2026',
@@ -2033,7 +2041,7 @@ async function callAI(messages, char, settings, onChunk, opts = {}) {
     }
   };
 
-  // ── External provider (OpenRouter / Local / Custom OpenAI-compatible) ──
+  // ── External provider (OpenRouter / UncensoredLabs / Local / Custom OpenAI-compatible) ──
   // Per-provider profiles: the active provider supplies endpoint/key/model, so
   // switching providers restores that provider's saved configuration.
   const prof = providerProfile(resolvedSettings);
@@ -2189,7 +2197,7 @@ async function callAI(messages, char, settings, onChunk, opts = {}) {
       if (e.name === 'AbortError') { if (searchOn) emitSearch(false); if (onChunk) onChunk(shown, true, usage); return shown; }
       if (searchOn) emitSearch(false);
       if (throwOnError) throw e;
-      const providerName = resolvedSettings.provider === 'openrouter' ? 'OpenRouter' : resolvedSettings.provider === 'local' ? 'Local model' : 'Custom endpoint';
+      const providerName = resolvedSettings.provider === 'openrouter' ? 'OpenRouter' : resolvedSettings.provider === 'uncensoredlabs' ? 'UncensoredLabs' : resolvedSettings.provider === 'local' ? 'Local model' : 'Custom endpoint';
       result = `*${providerName} error: ${e.message}*\n\nCheck your endpoint URL, API key, and model ID in Settings.`;
     }
     if (onChunk && result) onChunk(result, true, usage);
@@ -2568,9 +2576,9 @@ function providerProfile(settings) {
   const provider = s.provider || 'claude';
   if (provider === 'claude') return { provider, endpoint: '', key: s.apiKey || '', model: s.model || 'claude-haiku-4-5' };
   const prof = (s.providers && s.providers[provider]) || {};
-  const endpoint = normalizeBaseUrl(prof.endpoint || s.localEndpoint || (provider === 'openrouter' ? 'https://openrouter.ai/api' : provider === 'local' ? 'http://localhost:11434' : ''));
+  const endpoint = normalizeBaseUrl(prof.endpoint || s.localEndpoint || (provider === 'openrouter' ? 'https://openrouter.ai/api' : provider === 'uncensoredlabs' ? 'https://uncensoredlabs.dev' : provider === 'local' ? 'http://localhost:11434' : ''));
   const key = prof.key !== undefined ? prof.key : (s.localApiKey || '');
-  const model = prof.model || s.localModel || (provider === 'openrouter' ? 'anthropic/claude-sonnet-5' : provider === 'local' ? 'llama3' : '');
+  const model = prof.model || s.localModel || (provider === 'openrouter' ? 'anthropic/claude-sonnet-5' : provider === 'uncensoredlabs' ? 'deepseek-v4.1-flash-1017-abliterated' : provider === 'local' ? 'llama3' : '');
   // A8: the context meter needs the window the user typed for this provider's
   // model; dropping it here is why the override had no effect.
   return { provider, endpoint, key, model, contextLength: prof.contextLength };

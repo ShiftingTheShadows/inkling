@@ -40,6 +40,12 @@ eq('empty stays empty', normalizeBaseUrl(''), '');
 }
 
 {
+  const p = buildProviderProbe({ provider: 'uncensoredlabs' });
+  eq('uncensoredlabs default endpoint', p.url, 'https://uncensoredlabs.dev/v1/chat/completions');
+  eq('uncensoredlabs default model', body(p.init).model, 'deepseek-v4.1-flash-1017-abliterated');
+}
+
+{
   let err = null;
   try { buildProviderProbe({ provider: 'claude' }); } catch (e) { err = e.message; }
   ok('claude without a key is rejected before any request', /API key/.test(err || ''));
