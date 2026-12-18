@@ -4,12 +4,8 @@
 // for a token that simply could not read it back).
 import { loadSlice, makeRunner } from './harness.js';
 
-const {
-  syncSecretGroups, collectSyncedSecrets, countSyncedSecrets,
-  applySyncedSecrets, stripSyncedSecrets,
-} = loadSlice('/* SYNC-SECRETS-START */', '/* SYNC-SECRETS-END */');
+const { stripSyncedSecrets, legacyEncryptedBackupError } = loadSlice('/* SYNC-SECRETS-START */', '/* SYNC-SECRETS-END */');
 const { githubSyncErrorMessage, githubErrorDetail, gistFileOf } = loadSlice('/* GIST-API-START */', '/* GIST-API-END */');
-const { deriveSyncKey, encryptSyncPayload, newSyncSalt, decryptSyncPayload } = loadSlice('/* SYNC-CRYPTO-START */', '/* SYNC-CRYPTO-END */');
 const { eq, ok, done } = makeRunner();
 
 const settings = {
@@ -27,28 +23,6 @@ const settings = {
     local: { endpoint: 'http://localhost:11434', model: 'llama3', key: '' },
   },
 };
-
-// ── what is a sync secret ──────────────────────────────────────
-{
-  const g = syncSecretGroups(settings);
-  eq('search and image-host keys are the always group', g.always, {
-    tavilyKey: 'tvly-abc123', braveKey: '', imageHostApiKey: 'imgbb-key-456',
-  });
-  eq('provider keys are grouped for opt-in', g.providerKeys, { openrouter: 'or-secret' });
-
-  const basic = collectSyncedSecrets(settings);
-  eq('by default only the search and image-host keys travel', basic, {
-    tavilyKey: 'tvly-abc123', imageHostApiKey: 'imgbb-key-456',
-  });
-  eq('and blank keys are left out', Object.prototype.hasOwnProperty.call(basic, 'braveKey'), false);
-  eq('the count matches', countSyncedSecrets(basic), 2);
-
-  const all = collectSyncedSecrets(settings, { includeProviderKeys: true });
-  eq('opting in adds the provider keys', all.apiKey, 'sk-ant-secret');
-  eq('including the per-provider profiles', all.providers, { openrouter: 'or-secret' });
-  eq('the jailbreak prompt is never a secret that syncs', Object.prototype.hasOwnProperty.call(all, 'globalPrompt'), false);
-  eq('the opt-in count', countSyncedSecrets(all), 5);
-}
 
 // ── the payload itself holds no key ───────────────────────────
 {
@@ -68,37 +42,14 @@ const settings = {
   ok('and a payload is still readable JSON', plain.includes('"theme":"terminal"'));
 }
 
-// ── applying keeps what this device has ───────────────────────
+// ── a leftover encrypted backup is recognised, not restored ──
 {
-  const local = { theme: 'legacy', tavilyKey: '', braveKey: 'brave-local', providers: { local: { key: 'local-keep', model: 'm' } } };
-  const merged = applySyncedSecrets(local, { tavilyKey: 'tvly-remote', imageHostApiKey: 'img', providers: { openrouter: 'or-remote' } });
-  eq('a key from the backup lands', merged.tavilyKey, 'tvly-remote');
-  eq('the image-host key lands', merged.imageHostApiKey, 'img');
-  eq('an untouched local key is kept', merged.braveKey, 'brave-local');
-  eq('a provider key from the backup lands', merged.providers.openrouter.key, 'or-remote');
-  eq('and the local profile keeps its own', merged.providers.local, { key: 'local-keep', model: 'm' });
-  eq('unrelated settings are kept', merged.theme, 'legacy');
-  ok('a blank in the backup never blanks this device', applySyncedSecrets({ tavilyKey: 'mine' }, { tavilyKey: '' }).tavilyKey === 'mine');
-  ok('a missing field never blanks this device', applySyncedSecrets({ apiKey: 'mine' }, {}).apiKey === 'mine');
-  ok('junk is ignored', applySyncedSecrets({}, null).tavilyKey === undefined);
-}
-
-// ── sealed on the wire ────────────────────────────────────────
-{
-  const salt = newSyncSalt();
-  const key = await deriveSyncKey('a long enough passphrase', salt);
-  const secrets = collectSyncedSecrets(settings, { includeProviderKeys: true });
-  const payload = { version: 2, settings: stripSyncedSecrets(settings) };
-  payload.secrets = await encryptSyncPayload(secrets, key, salt);
-  payload.secretsCount = countSyncedSecrets(secrets);
-
-  const wire = JSON.stringify(payload);
-  ok('the gist copy contains no search key', !wire.includes('tvly-abc123'));
-  ok('the gist copy contains no image key', !wire.includes('imgbb-key-456'));
-  ok('the gist copy contains no provider key', !wire.includes('sk-ant-secret'));
-  ok('the gist copy contains no openrouter key', !wire.includes('or-secret'));
-  ok('the key block is a recognised envelope', payload.secrets.type === 'inkling-encrypted-backup');
-  eq('decrypting gives the keys back', await decryptSyncPayload(payload.secrets, key), secrets);
+  const env = { type: 'inkling-encrypted-backup', v: 1, iv: 'a', data: 'b', kdf: { salt: 'c' } };
+  const err = legacyEncryptedBackupError(env);
+  ok('an old envelope is refused', err && err.legacyEncrypted === true, err);
+  ok('the refusal names the recovery script', /decrypt-backup\.mjs/.test(err.message), err.message);
+  eq('a normal payload passes', legacyEncryptedBackupError({ version: 2, characters: [] }), null);
+  eq('junk passes', legacyEncryptedBackupError(null), null);
 }
 
 // ── GitHub failures say something useful ──────────────────────

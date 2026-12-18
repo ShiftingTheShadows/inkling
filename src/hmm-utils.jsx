@@ -626,9 +626,6 @@ const S = {
       searchMaxResults: 5,
       tavilyKey: '',
       braveKey: '',
-      // The search and image-host keys always travel encrypted with a sync
-      // backup; a provider key is a bigger blast radius, so it is opt-in.
-      syncApiKeys: false,
       uiStyle: 'modern', // 'modern' (new look) | 'legacy' (the original square interface)
       chatSegments: true, // modern chat: quoted speech and *actions* read apart from prose
       uiPolish: true, // legacy: subtle rounded corners + motion; false = the old square look
@@ -709,6 +706,7 @@ const CHANGELOG = [
     version: '2026-12-18',
     date: 'Dec 18, 2026',
     items: [
+      'Removed: sync encryption. Backups on gist and Railway are plain JSON again, so anything with your token — including an MCP agent — reads them with no passphrase. API keys never sync (a gist reports and revokes a readable key), so re-enter them on each device. A backup written by the old encrypted sync needs one pass through scripts/decrypt-backup.mjs.',
       'New: the character AI assist takes pictures. Quick Generate accepts up to four reference images at once (pick several, drop or paste them), and Chat it out has a 📎 button, drag-and-drop and paste for attaching images to a message, so the assistant can see what you are describing.',
     ],
   },
@@ -2837,78 +2835,26 @@ function mergePayloads(local, remote, opts = {}) {
 /* MERGE-EXPORTS-END */
 
 /* SYNC-SECRETS-START */
-// Keys a second device needs, minus the ones GitHub reacts to. A gist is read by
-// secret scanning, which reports any recognisable token it finds and revokes it
-// — that is the alarm, and it is why buildPayload has always blanked keys. They
-// travel instead as an AES-GCM envelope (same cipher as the Railway blob, keyed
-// by the sync passphrase), so the file on GitHub only ever holds ciphertext.
-// Search and image-host keys are small and annoying to retype, so they always
-// ride along; a provider key is a bigger blast radius, so it is opt-in.
-function syncSecretGroups(settings) {
-  const s = settings || {};
-  const always = {
-    tavilyKey: String(s.tavilyKey || ''),
-    braveKey: String(s.braveKey || ''),
-    imageHostApiKey: String(s.imageHostApiKey || ''),
-  };
-  const optIn = {
-    apiKey: String(s.apiKey || ''),
-    localApiKey: String(s.localApiKey || ''),
-  };
-  const providerKeys = {};
-  Object.entries(s.providers || {}).forEach(([id, p]) => {
-    if (p && typeof p.key === 'string' && p.key.trim()) providerKeys[id] = p.key;
-  });
-  return { always, optIn, providerKeys };
-}
-
-// Only non-empty values, so a blank on this device never blanks the other one.
-function collectSyncedSecrets(settings, { includeProviderKeys = false } = {}) {
-  const groups = syncSecretGroups(settings);
-  const out = {};
-  Object.entries(groups.always).forEach(([k, v]) => { if (v.trim()) out[k] = v; });
-  if (includeProviderKeys) {
-    Object.entries(groups.optIn).forEach(([k, v]) => { if (v.trim()) out[k] = v; });
-    if (Object.keys(groups.providerKeys).length) out.providers = groups.providerKeys;
-  }
-  return out;
-}
-
-function countSyncedSecrets(secrets) {
-  const s = secrets || {};
-  let n = 0;
-  ['tavilyKey', 'braveKey', 'imageHostApiKey', 'apiKey', 'localApiKey'].forEach(k => { if (typeof s[k] === 'string' && s[k].trim()) n++; });
-  if (s.providers && typeof s.providers === 'object') n += Object.keys(s.providers).length;
-  return n;
-}
-
-// Applies a decrypted secret block onto this device's settings. Missing or
-// blank fields are left alone: a device that only ever set a Tavily key must
-// not wipe the imgbb key another device has.
-function applySyncedSecrets(settings, secrets) {
-  const next = { ...(settings || {}) };
-  const s = secrets || {};
-  ['tavilyKey', 'braveKey', 'imageHostApiKey', 'apiKey', 'localApiKey'].forEach(k => {
-    if (typeof s[k] === 'string' && s[k].trim()) next[k] = s[k];
-  });
-  if (s.providers && typeof s.providers === 'object') {
-    const providers = { ...(next.providers || {}) };
-    Object.entries(s.providers).forEach(([id, key]) => {
-      if (typeof key !== 'string' || !key.trim()) return;
-      providers[id] = { ...(providers[id] || {}), key };
-    });
-    next.providers = providers;
-  }
-  return next;
-}
-
-// What a payload carries in place of the keys. The jailbreak prompt stays
-// local: it is prose, not a credential, and nothing about it needs to travel.
+// What a payload carries in place of the keys. A gist is read by GitHub's
+// secret scanning, which reports and revokes any recognisable token it finds,
+// so provider, search and image-host keys never leave the device. The
+// jailbreak prompt stays local too: it is prose, not a credential, but nothing
+// about it needs to travel.
 function stripSyncedSecrets(settings) {
   const s = { ...(settings || {}) };
   ['apiKey', 'localApiKey', 'globalPrompt', 'tavilyKey', 'braveKey', 'imageHostApiKey'].forEach(k => { delete s[k]; });
   s.providers = Object.fromEntries(Object.entries(s.providers || {}).map(([id, p]) => [id, { ...p, key: '' }]));
   return s;
+}
+
+// Backups written by the old encrypted sync are an envelope, not a payload.
+// This version cannot open one, so say so (and how to recover) instead of
+// trying to restore it as data.
+function legacyEncryptedBackupError(data) {
+  if (!data || typeof data !== 'object' || data.type !== 'inkling-encrypted-backup') return null;
+  const err = new Error('This backup was written by the old encrypted sync, which has been removed. Decrypt it once with  node scripts/decrypt-backup.mjs <backup.json>  (needs the old passphrase), then push the result from a device that has your data.');
+  err.legacyEncrypted = true;
+  return err;
 }
 /* SYNC-SECRETS-END */
 
@@ -2984,12 +2930,6 @@ const GistSync = {
     }
     return r;
   },
-  // What the next push would carry, for the sync UI.
-  keysSummary() {
-    const settings = S.settings();
-    const count = countSyncedSecrets(collectSyncedSecrets(settings, { includeProviderKeys: !!settings.syncApiKeys }));
-    return { count, encryptionEnabled: SyncCrypto.enabled(), encrypted: SyncCrypto.enabled() && SyncCrypto.unlocked() };
-  },
   // Full file text, following GitHub's truncation to the raw copy when needed.
   async fileText(json, filename) {
     const file = gistFileOf(json, filename);
@@ -3003,40 +2943,10 @@ const GistSync = {
     }
     return r.text();
   },
-  // Payload plus the encrypted key block, when this device has a passphrase.
-  // Returns the payload unchanged when encryption is off or locked — a gist can
-  // never contain a plaintext key.
-  async sealedPayload(key = null, salt = null, iterations = null) {
+  // The payload a push or an export sends: every chat loaded first.
+  async fullPayload() {
     await __loadAllChats();
-    const payload = this.buildPayload();
-    let secretKey = key;
-    if (!secretKey && SyncCrypto.enabled()) secretKey = await SyncCrypto.requireKey().catch(() => null);
-    if (!secretKey) return payload;
-    const settings = S.settings();
-    const secrets = collectSyncedSecrets(settings, { includeProviderKeys: !!settings.syncApiKeys });
-    const count = countSyncedSecrets(secrets);
-    if (!count) return payload;
-    const meta = SyncCrypto.meta() || {};
-    payload.secrets = await encryptSyncPayload(secrets, secretKey, salt || meta.salt, iterations || meta.iterations);
-    payload.secretsCount = count;
-    return payload;
-  },
-  // Applies the encrypted key block of a restored backup. Never touched when
-  // this device has no key for it, so a locked device keeps its own keys.
-  async restoreSecrets(data) {
-    const env = data && data.secrets;
-    if (!isEncryptedSyncBlob(env)) return { count: 0, state: 'none' };
-    const expected = Number(data.secretsCount) || 0;
-    if (!SyncCrypto.enabled()) return { count: expected, state: 'needs-passphrase' };
-    if (!SyncCrypto.unlocked()) await SyncCrypto.loadRemembered();
-    if (!SyncCrypto.unlocked()) return { count: expected, state: 'locked' };
-    try {
-      const secrets = await decryptSyncPayload(env, await SyncCrypto.requireKey());
-      S.saveSettings(applySyncedSecrets(S.settings(), secrets));
-      return { count: countSyncedSecrets(secrets), state: 'applied' };
-    } catch {
-      return { count: expected, state: 'wrong-passphrase' };
-    }
+    return this.buildPayload();
   },
   buildPayload() {
     // F42: a payload built while chat bodies are still lazy would ship empty
@@ -3052,7 +2962,7 @@ const GistSync = {
       if (ac.length) assistChats[c.id] = ac; // only carry non-empty ones
     });
     // Strip all secrets — a plaintext key in a gist is reported by secret
-    // scanning and revoked. sealedPayload adds them back encrypted.
+    // scanning and revoked.
     const safeSettings = stripSyncedSecrets(S.settings());
     return {
       version: 2,
@@ -3120,19 +3030,16 @@ const GistSync = {
   async restorePayload(data, { mode = 'merge', policy = 'sync' } = {}) {
     if (mode === 'replace') {
       this.writePayload(data);
-      return { secrets: data ? await this.restoreSecrets(data) : { count: 0, state: 'none' } };
+      return {};
     }
     await __loadAllChats();
     const preset = policy === 'import' ? MERGE_POLICIES.import : MERGE_POLICIES.sync;
     const { merged, stats } = mergePayloads(this.buildPayload(), data, { ...preset, localHasSettings: __get('hmm_settings', null) != null });
     this.writePayload(merged);
-    // After the settings write, not before: the merge can replace this device's
-    // settings wholesale, and the restored keys must not be undone by it.
-    stats.secrets = data ? await this.restoreSecrets(data) : { count: 0, state: 'none' };
     return stats;
   },
   async push(token, gistId) {
-    const payload = await this.sealedPayload();
+    const payload = await this.fullPayload();
     const content = JSON.stringify(payload, null, 2);
 
     // Safety check: make sure it's valid JSON before sending
@@ -3169,7 +3076,7 @@ const GistSync = {
     } catch (e) {
       throw new Error(`Push verification failed: the copy on GitHub is not readable JSON (${e.message}). The gist was written — open it on github.com before pushing again.`);
     }
-    return { id, keys: payload.secretsCount || 0 };
+    return { id };
   },
   async pull(token, gistId) {
     const r = await this.request('GET', `https://api.github.com/gists/${gistId}`, token, undefined, 'read the gist');
@@ -3178,8 +3085,12 @@ const GistSync = {
     if (raw == null) throw new Error(`No ${this.FILENAME} in this gist — is it an Inkling backup?`);
 
     try {
-      return JSON.parse(raw);
+      const parsed = JSON.parse(raw);
+      const legacy = legacyEncryptedBackupError(parsed);
+      if (legacy) throw legacy;
+      return parsed;
     } catch(e) {
+      if (e.legacyEncrypted) throw e;
       throw new Error(`This gist's backup could not be read as JSON (${e.message}). It was probably cut off — push a fresh backup from a device that has all your data.`);
     }
   },
@@ -3191,125 +3102,11 @@ const GistSync = {
   },
 };
 
-/* SYNC-CRYPTO-START */
-// D29: end-to-end encryption for the sync blob. The server only ever stores
-// this envelope: a key derived with PBKDF2-SHA256 from a passphrase the host
-// never sees, and AES-GCM with a fresh 96-bit IV on every push. GCM also
-// authenticates the blob, so a truncated or edited backup fails to open rather
-// than decrypting into garbage. Kept free of React and DOM so test/crypto.test.js
-// can run the exact shipping code under Node.
-const SYNC_CRYPTO_TYPE = 'inkling-encrypted-backup';
-const SYNC_CRYPTO_VERSION = 1;
-// ~0.2 s on a laptop, a few seconds on an old phone: enough to make guessing
-// at a stolen blob expensive, cheap enough to do once per device.
-const SYNC_CRYPTO_ITERATIONS = 250000;
-const SYNC_CRYPTO_SALT_BYTES = 16;
-
-function syncB64Encode(bytes) {
-  let bin = '';
-  for (let i = 0; i < bytes.length; i += 0x8000) {
-    bin += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
-  }
-  return btoa(bin);
-}
-
-function syncB64Decode(text) {
-  const bin = atob(text);
-  const out = new Uint8Array(bin.length);
-  for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
-  return out;
-}
-
-function newSyncSalt() {
-  return syncB64Encode(globalThis.crypto.getRandomValues(new Uint8Array(SYNC_CRYPTO_SALT_BYTES)));
-}
-
-function isEncryptedSyncBlob(data) {
-  return !!data && typeof data === 'object'
-    && data.type === SYNC_CRYPTO_TYPE
-    && data.v === SYNC_CRYPTO_VERSION
-    && typeof data.iv === 'string'
-    && typeof data.data === 'string'
-    && !!data.kdf && typeof data.kdf.salt === 'string';
-}
-
-async function deriveSyncKey(passphrase, saltB64, iterations = SYNC_CRYPTO_ITERATIONS) {
-  if (typeof passphrase !== 'string' || passphrase.length < 8) {
-    throw new Error('Passphrase must be at least 8 characters');
-  }
-  const subtle = globalThis.crypto.subtle;
-  const base = await subtle.importKey('raw', new TextEncoder().encode(passphrase), 'PBKDF2', false, ['deriveKey']);
-  return subtle.deriveKey(
-    { name: 'PBKDF2', salt: syncB64Decode(saltB64), iterations, hash: 'SHA-256' },
-    base, { name: 'AES-GCM', length: 256 }, true, ['encrypt', 'decrypt'],
-  );
-}
-
-// Short public check value stored beside the salt: lets a device say "wrong
-// passphrase" instead of "corrupt backup", and lets a remembered key be
-// validated without keeping the passphrase itself.
-async function syncKeyFingerprint(key) {
-  const raw = await globalThis.crypto.subtle.exportKey('raw', key);
-  const digest = await globalThis.crypto.subtle.digest('SHA-256', raw);
-  return Array.from(new Uint8Array(digest).slice(0, 6), b => b.toString(16).padStart(2, '0')).join('');
-}
-
-async function encryptSyncPayload(payload, key, saltB64, iterations = SYNC_CRYPTO_ITERATIONS) {
-  const iv = globalThis.crypto.getRandomValues(new Uint8Array(12));
-  const plain = new TextEncoder().encode(JSON.stringify(payload));
-  const cipher = await globalThis.crypto.subtle.encrypt({ name: 'AES-GCM', iv }, key, plain);
-  return {
-    type: SYNC_CRYPTO_TYPE,
-    v: SYNC_CRYPTO_VERSION,
-    kdf: { name: 'PBKDF2-SHA256', iterations, salt: saltB64 },
-    cipher: 'AES-GCM-256',
-    iv: syncB64Encode(iv),
-    data: syncB64Encode(new Uint8Array(cipher)),
-    encryptedAt: new Date().toISOString(),
-  };
-}
-
-async function decryptSyncPayload(envelope, key) {
-  if (!isEncryptedSyncBlob(envelope)) throw new Error('Not an encrypted Inkling backup');
-  let plain;
-  try {
-    plain = await globalThis.crypto.subtle.decrypt(
-      { name: 'AES-GCM', iv: syncB64Decode(envelope.iv) }, key, syncB64Decode(envelope.data),
-    );
-  } catch {
-    throw new Error('Could not decrypt this backup — wrong passphrase, or it was re-encrypted on another device');
-  }
-  return JSON.parse(new TextDecoder().decode(plain));
-}
-
-// Reading a backup that was encrypted on another device. The KDF parameters
-// live in the envelope, not in this device's localStorage, so a second device
-// must derive from *that* salt: minting a fresh one produces a different key
-// that the stored ciphertext cannot be opened with, which is exactly how two
-// devices used to lock each other out.
-async function openSyncBackup(envelope, passphrase) {
-  if (!isEncryptedSyncBlob(envelope)) throw new Error('Not an encrypted Inkling backup');
-  const salt = envelope.kdf.salt;
-  const iterations = Number(envelope.kdf.iterations) || SYNC_CRYPTO_ITERATIONS;
-  const key = await deriveSyncKey(passphrase, salt, iterations);
-  let data;
-  try {
-    data = await decryptSyncPayload(envelope, key);
-  } catch {
-    throw new Error('Wrong passphrase for this backup — it was encrypted on another device, so enter the passphrase that device used');
-  }
-  return { key, salt, iterations, fingerprint: await syncKeyFingerprint(key), data };
-}
-/* SYNC-CRYPTO-END */
-
 // Railway sync: a self-hosted alternative to Gist sync (see server/).
 // Same payload shape (GistSync.buildPayload/restorePayload), just pushed to
 // your own Postgres-backed endpoint instead of a GitHub gist.
 const RailwaySync = {
-  // One authenticated POST. Split out so a passphrase change can upload the
-  // re-encrypted blob *before* committing the new key locally: if the upload
-  // fails, this device keeps the old key, which is still the key the server's
-  // copy is encrypted with.
+  // One authenticated POST.
   async send(baseUrl, token, data, expectedRevision = null) {
     const content = JSON.stringify(data);
     try { JSON.parse(content); } catch (e) { throw new Error('Local data is corrupted, cannot push: ' + e.message); }
@@ -3338,224 +3135,26 @@ const RailwaySync = {
   },
 
   async push(baseUrl, token, expectedRevision = null) {
-    // sealedPayload, not buildPayload: the encrypted key block rides inside
-    // the backup here too, so a second device gets the search and image-host
-    // keys without either one being retyped.
-    const payload = await GistSync.sealedPayload();
-    let data = payload;
-    if (SyncCrypto.enabled()) {
-      const meta = SyncCrypto.meta();
-      data = await encryptSyncPayload(payload, await SyncCrypto.requireKey(), meta.salt, meta.iterations);
-    } else {
-      // Never replace a ciphertext backup with plaintext because this browser
-      // has not been set up with the passphrase. The meta call is a few dozen
-      // bytes, unlike pulling the whole blob just to look at it.
-      const remote = await this.meta(baseUrl, token).catch(() => null);
-      if (remote && remote.encrypted) {
-        const err = new Error('That backup is end-to-end encrypted. Enable encryption on this device with the same passphrase before pushing.');
-        err.locked = true;
-        throw err;
-      }
-    }
-    return this.send(baseUrl, token, data, expectedRevision);
+    return this.send(baseUrl, token, await GistSync.fullPayload(), expectedRevision);
   },
 
-  // The stored blob exactly as the server has it. A device that has not been
-  // set up with the passphrase yet needs the envelope's salt before it can
-  // derive the key, so it cannot go through the decrypt-on-pull path above.
-  async pullRaw(baseUrl, token) {
+  async pull(baseUrl, token) {
     const r = await fetch(`${baseUrl.replace(/\/+$/, '')}/api/sync?token=${encodeURIComponent(token)}`);
     if (!r.ok) throw new Error(`Sync server ${r.status}: ${(await r.text().catch(() => '')) || r.statusText}`);
     const j = await r.json();
     if (!j.data) throw new Error('No backup found for this token yet, push from another device first.');
-    return { data: j.data, revision: j.revision, encrypted: isEncryptedSyncBlob(j.data) };
+    const legacy = legacyEncryptedBackupError(j.data);
+    if (legacy) throw legacy;
+    return { data: j.data, revision: j.revision };
   },
 
-  async pull(baseUrl, token) {
-    const { data: raw, revision, encrypted } = await this.pullRaw(baseUrl, token);
-    let data = raw;
-    if (encrypted) {
-      if (!SyncCrypto.enabled()) {
-        const err = new Error('This backup is end-to-end encrypted. Under SYNC ENCRYPTION, enter the passphrase you used on the other device — this device will adopt the backup\'s key and restore from it.');
-        err.locked = true;
-        throw err;
-      }
-      data = await decryptSyncPayload(raw, await SyncCrypto.requireKey());
-    }
-    return { data, revision, encrypted };
-  },
-
-  // Lightweight poll for auto-sync: timestamp, revision and whether the blob
-  // is encrypted, without transferring the (potentially multi-MB) backup.
+  // Lightweight poll for auto-sync: timestamp and revision, without
+  // transferring the (potentially multi-MB) backup.
   async meta(baseUrl, token) {
     const r = await fetch(`${baseUrl.replace(/\/+$/, '')}/api/sync/meta?token=${encodeURIComponent(token)}`);
     if (!r.ok) throw new Error(`Sync server ${r.status}: ${(await r.text().catch(() => '')) || r.statusText}`);
     const j = await r.json();
-    return { updatedAt: j.updatedAt, revision: j.revision, encrypted: !!j.encrypted };
-  },
-};
-
-// D29 key management. Only public material (salt, iteration count, a 12-hex
-// fingerprint, whether this device remembers the key) goes to localStorage;
-// the passphrase is never stored, only used to derive a key. "Remember" keeps
-// the raw derived key, which is the usual trade: convenience for the ability
-// to decrypt if this browser profile is compromised.
-const SYNC_CRYPTO_META_KEY = 'hmm_sync_crypto';
-const SYNC_CRYPTO_KEY_KEY = 'hmm_sync_crypto_key';
-let __syncKey = null;
-
-const SyncCrypto = {
-  meta() {
-    try {
-      const m = JSON.parse(localStorage.getItem(SYNC_CRYPTO_META_KEY) || 'null');
-      return m && typeof m.salt === 'string' && typeof m.fingerprint === 'string' ? m : null;
-    } catch { return null; }
-  },
-  enabled() { return !!this.meta(); },
-  unlocked() { return !!__syncKey; },
-  fingerprint() { return (this.meta() || {}).fingerprint || ''; },
-
-  async persistKey(key, remember) {
-    if (!remember) { localStorage.removeItem(SYNC_CRYPTO_KEY_KEY); return; }
-    const raw = await globalThis.crypto.subtle.exportKey('raw', key);
-    localStorage.setItem(SYNC_CRYPTO_KEY_KEY, syncB64Encode(new Uint8Array(raw)));
-  },
-
-  // Called at launch and when the Sync modal opens. Returns whether the key is
-  // in memory afterwards.
-  async loadRemembered() {
-    if (__syncKey) return true;
-    const meta = this.meta();
-    const stored = localStorage.getItem(SYNC_CRYPTO_KEY_KEY);
-    if (!meta || !stored) return false;
-    try {
-      const key = await globalThis.crypto.subtle.importKey('raw', syncB64Decode(stored), { name: 'AES-GCM' }, true, ['encrypt', 'decrypt']);
-      if (await syncKeyFingerprint(key) !== meta.fingerprint) {
-        // The stored key belongs to an older passphrase (changed or cleared
-        // elsewhere): drop it and ask for the passphrase instead of failing
-        // decryption with a misleading "corrupt backup".
-        localStorage.removeItem(SYNC_CRYPTO_KEY_KEY);
-        return false;
-      }
-      __syncKey = key;
-      return true;
-    } catch {
-      localStorage.removeItem(SYNC_CRYPTO_KEY_KEY);
-      return false;
-    }
-  },
-
-  // `salt`/`iterations` adopt an existing backup's KDF parameters (see
-  // openSyncBackup) instead of minting a new salt, so a second device ends up
-  // with the same key the other device used.
-  async enable(passphrase, { remember = true, salt = null, iterations = null } = {}) {
-    const useSalt = salt || newSyncSalt();
-    const useIterations = Number(iterations) || SYNC_CRYPTO_ITERATIONS;
-    const key = await deriveSyncKey(passphrase, useSalt, useIterations);
-    const fingerprint = await syncKeyFingerprint(key);
-    localStorage.setItem(SYNC_CRYPTO_META_KEY, JSON.stringify({
-      v: 1, salt: useSalt, iterations: useIterations, fingerprint, remember: !!remember, createdAt: new Date().toISOString(),
-    }));
-    __syncKey = key;
-    await this.persistKey(key, remember);
-    window.dispatchEvent(new Event('hmm-sync-crypto-changed'));
-    return fingerprint;
-  },
-
-  // Commits a key that came from an already-opened backup (openSyncBackup):
-  // the salt and fingerprint are the backup's own, so this device now derives
-  // and pushes with the same key as the device that wrote it.
-  async adopt(opened, { remember = true } = {}) {
-    if (!opened || !opened.key || !opened.salt || !opened.fingerprint) {
-      throw new Error('Nothing to adopt — open the backup with its passphrase first');
-    }
-    const iterations = Number(opened.iterations) || SYNC_CRYPTO_ITERATIONS;
-    localStorage.setItem(SYNC_CRYPTO_META_KEY, JSON.stringify({
-      v: 1, salt: opened.salt, iterations, fingerprint: opened.fingerprint,
-      remember: !!remember, createdAt: new Date().toISOString(), adoptedAt: new Date().toISOString(),
-    }));
-    __syncKey = opened.key;
-    await this.persistKey(opened.key, remember);
-    window.dispatchEvent(new Event('hmm-sync-crypto-changed'));
-    return opened.fingerprint;
-  },
-
-  async unlock(passphrase) {
-    const meta = this.meta();
-    if (!meta) throw new Error('Encryption is not enabled on this device');
-    const key = await deriveSyncKey(passphrase, meta.salt, meta.iterations);
-    if (await syncKeyFingerprint(key) !== meta.fingerprint) throw new Error('Wrong passphrase');
-    __syncKey = key;
-    await this.persistKey(key, meta.remember);
-    window.dispatchEvent(new Event('hmm-sync-crypto-changed'));
-    return true;
-  },
-
-  lock() {
-    __syncKey = null;
-    localStorage.removeItem(SYNC_CRYPTO_KEY_KEY);
-    window.dispatchEvent(new Event('hmm-sync-crypto-changed'));
-  },
-
-  // Forgets this device's sync state — the passphrase meta, the remembered
-  // key and the revision/last-sync cursors — without touching characters,
-  // chats or the backup on the server. The escape hatch for a device whose
-  // key no longer matches the stored backup; re-setup starts from scratch.
-  reset() {
-    localStorage.removeItem(SYNC_CRYPTO_META_KEY);
-    localStorage.removeItem(SYNC_CRYPTO_KEY_KEY);
-    localStorage.removeItem('hmm_sync_revision');
-    localStorage.removeItem('hmm_railway_last_sync');
-    __syncKey = null;
-    window.dispatchEvent(new Event('hmm-sync-crypto-changed'));
-  },
-
-  // Re-keying uploads first (via `push(envelope)`) and only then commits the
-  // new salt/fingerprint, so a failed upload cannot leave this device holding a
-  // key the server's copy is not encrypted with.
-  async changePassphrase(oldPassphrase, newPassphrase, { remember, push } = {}) {
-    await this.unlock(oldPassphrase);
-    const meta = this.meta();
-    const salt = newSyncSalt();
-    const iterations = meta.iterations;
-    const key = await deriveSyncKey(newPassphrase, salt, iterations);
-    const fingerprint = await syncKeyFingerprint(key);
-    let upload = null;
-    if (push) {
-      // Re-key the key block along with the payload, or the new passphrase
-      // would be the only one that opens the backup while the keys inside were
-      // sealed with the old salt.
-      const sealed = await GistSync.sealedPayload(key, salt, iterations);
-      const envelope = await encryptSyncPayload(sealed, key, salt, iterations);
-      upload = await push(envelope);
-    }
-    localStorage.setItem(SYNC_CRYPTO_META_KEY, JSON.stringify({
-      ...meta, salt, iterations, fingerprint, remember: remember != null ? !!remember : meta.remember, changedAt: new Date().toISOString(),
-    }));
-    __syncKey = key;
-    await this.persistKey(key, remember != null ? remember : meta.remember);
-    window.dispatchEvent(new Event('hmm-sync-crypto-changed'));
-    // The revision the upload produced: without it this device keeps the
-    // pre-change revision and its next push conflicts with its own re-key.
-    return {
-      fingerprint,
-      revision: upload && upload.revision != null ? upload.revision : null,
-      updatedAt: (upload && upload.updatedAt) || null,
-    };
-  },
-
-  // Returns null when encryption is off. Throws a `.locked` error when it is on
-  // but this session has no key, so callers can tell "nothing to do" from
-  // "ask the user for the passphrase".
-  async requireKey() {
-    if (!this.enabled()) return null;
-    if (!__syncKey) await this.loadRemembered();
-    if (!__syncKey) {
-      const err = new Error('Sync is locked — enter your passphrase in Settings → Sync');
-      err.locked = true;
-      throw err;
-    }
-    return __syncKey;
+    return { updatedAt: j.updatedAt, revision: j.revision };
   },
 };
 
@@ -5194,8 +4793,6 @@ Object.assign(window, {
   nextGroupSpeaker, parseDirectorChoice, normalizeGroupReplies,
   detectFontFormat, validateTextboxFont, isMonospaceMetrics, textboxFontMaxBytes,
   applyTextboxFont, textboxFontMetrics, TEXTBOX_FONT_MAX_BYTES,
-  SyncCrypto, isEncryptedSyncBlob, encryptSyncPayload, decryptSyncPayload, openSyncBackup,
-  deriveSyncKey, syncKeyFingerprint, newSyncSalt,
   downloadCharJson, downloadCharPng,
   parseTextbox, expressionAt, resolveExpressionKey, expressionNameFromFilename, pitchForCharacter,
   sidebarRows, chatMetaFromMessages, chatPreviewText,

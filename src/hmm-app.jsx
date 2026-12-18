@@ -1,6 +1,6 @@
 // hmm-app.jsx — Root App
 const { useState, useEffect, useCallback, useRef } = React;
-const { AppCtx, S, genId, GistSync, RailwaySync, SyncCrypto, CHANGELOG, providerProfile } = window;
+const { AppCtx, S, genId, GistSync, RailwaySync, CHANGELOG, providerProfile } = window;
 const { Sidebar, WelcomeScreen, ChatView, FoldersPage, McpSetupModal, LocalModelsModal } = window;
 const { ToastStack, CommandPalette, SettingsModal, CharEditorModal, GroupEditorModal, ImportModal, HistoryModal, PersonasModal, SyncModal, LorebookModal, ChangelogModal, ContextInspectorModal, ShortcutSheetModal } = window;
 
@@ -207,18 +207,21 @@ function App() {
   // Config lives in localStorage (not React state) since SyncModal owns it;
   // it dispatches 'hmm-railway-config-changed' whenever it's edited so this
   // restarts with the new url/token/enabled without needing a page reload.
+  // Leftovers of the removed sync encryption: a stored key and its parameters.
+  useEffect(() => { ['hmm_sync_crypto', 'hmm_sync_crypto_key'].forEach(k => localStorage.removeItem(k)); }, []);
+
   useEffect(() => {
     let pushTimer = null;
     let pushInFlight = false;
     let pollTimer = null;
     let warnedLocked = false;
 
-    // One toast per launch: an encrypted backup with no key would otherwise
+    // One toast per launch: a backup this version cannot read would otherwise
     // nag on every local edit and every 60s poll.
-    const warnLocked = msg => {
+    const warnUnreadable = msg => {
       if (warnedLocked) return;
       warnedLocked = true;
-      addToast(msg || 'Sync is locked — open Settings → Sync and unlock with your passphrase.', 'warning');
+      addToast(msg, 'warning');
     };
 
     const stop = () => {
@@ -237,8 +240,8 @@ function App() {
         // Another device wrote since this one last read: never overwrite it
         // unattended — pull and merge instead, which is what poll() already
         // does (and it only reloads when something actually changed).
-        if (e.locked) {
-          warnLocked(e.message);
+        if (e.legacyEncrypted) {
+          warnUnreadable(e.message);
         } else if (e.conflict) {
           pushInFlight = false;
           await poll(url, token);
@@ -254,12 +257,6 @@ function App() {
       if (pushInFlight || pushTimer) return; // local changes pending, don't clobber them
       try {
         const remote = await RailwaySync.meta(url, token);
-        // D29: don't pull (and definitely don't push) a blob this session
-        // cannot decrypt; wait for the user to unlock instead.
-        if (remote && remote.encrypted && !SyncCrypto.unlocked()) {
-          warnLocked('Sync is end-to-end encrypted — open Settings → Sync and enter your passphrase to receive changes.');
-          return;
-        }
         const remoteUpdatedAt = remote && remote.updatedAt;
         const lastSync = localStorage.getItem('hmm_railway_last_sync');
         if (remoteUpdatedAt && (!lastSync || new Date(remoteUpdatedAt) > new Date(lastSync))) {
@@ -278,7 +275,7 @@ function App() {
           }
         }
       } catch (e) {
-        if (e.locked) warnLocked(e.message);
+        if (e.legacyEncrypted) warnUnreadable(e.message);
         else console.warn('Auto-sync poll failed:', e);
       }
     };
@@ -289,9 +286,6 @@ function App() {
       const token = localStorage.getItem('hmm_railway_token');
       const enabled = localStorage.getItem('hmm_railway_autosync') === 'true';
       if (!enabled || !url || !token) return;
-      // A remembered key has to be in memory before the first poll, otherwise
-      // pulling an encrypted backup would report itself as locked.
-      await SyncCrypto.loadRemembered();
       window.__hmmOnDataChange = () => {
         clearTimeout(pushTimer);
         pushTimer = setTimeout(() => { pushTimer = null; doPush(url, token); }, 4000);

@@ -8,34 +8,13 @@
 // browser in the meantime), which is why every write goes through
 // mutate() with the server's revision as a compare-and-swap key.
 
-import {
-  isEncryptedSyncBlob, deriveSyncKey, decryptSyncPayload, encryptSyncPayload,
-  SYNC_CRYPTO_ITERATIONS,
-} from './crypto.js';
-
 const trimUrl = u => String(u || '').replace(/\/+$/, '');
 
 export class SyncClient {
-  constructor({ url, token, passphrase = '', fetchImpl = fetch }) {
+  constructor({ url, token, fetchImpl = fetch }) {
     this.url = trimUrl(url);
     this.token = token;
-    this.passphrase = passphrase;
     this.fetch = fetchImpl;
-    this._key = null;
-    this._keyId = '';
-  }
-
-  // One PBKDF2 derivation per salt, reused for every tool call in this process.
-  // The passphrase is fixed at construction; a re-keyed backup (new salt)
-  // simply misses the cache and derives again.
-  async #key({ salt, iterations } = {}) {
-    const iters = Number(iterations) || SYNC_CRYPTO_ITERATIONS;
-    const id = `${salt}:${iters}`;
-    if (this._key && this._keyId === id) return this._key;
-    const key = await deriveSyncKey(this.passphrase, salt, iters);
-    this._key = key;
-    this._keyId = id;
-    return key;
   }
 
   async #json(res) {
@@ -54,39 +33,23 @@ export class SyncClient {
     const res = await this.fetch(`${this.url}/api/sync?token=${encodeURIComponent(this.token)}`);
     const body = await this.#json(res);
     if (!res.ok) throw new Error(`sync server ${res.status}: ${body.error || body._raw || res.statusText}`);
-    // D29: the server stores only the envelope. Open it with the passphrase
-    // given to this process, and hand back the kdf parameters so a write can
-    // re-seal the updated payload with the same salt instead of replacing the
-    // encrypted backup with plaintext. A browser tab's "unlock" is no help
-    // here: that key lives in the tab and never reaches this process.
-    if (isEncryptedSyncBlob(body.data)) {
-      if (!this.passphrase) {
-        throw new Error(
-          'This Inkling backup is end-to-end encrypted, and this MCP server was started without the passphrase. ' +
-          'Set INKLING_SYNC_PASSPHRASE (or "passphrase" in ~/.inkling-mcp.json) to the passphrase from ' +
-          'Inkling → Settings → Sync, then restart the MCP server. Unlocking the browser tab cannot fix it — ' +
-          'the key stays in that tab, so this process has to be given the passphrase itself.'
-        );
-      }
-      const data = await decryptSyncPayload(body.data, await this.#key(body.data.kdf));
-      return {
-        data,
-        revision: body.revision ?? null,
-        updatedAt: body.updatedAt ?? null,
-        encryption: { salt: body.data.kdf.salt, iterations: body.data.kdf.iterations || SYNC_CRYPTO_ITERATIONS },
-      };
+    // A backup left behind by the removed sync encryption is an envelope, not a
+    // payload. Writing through it would bury it under plaintext, so refuse.
+    if (body.data && body.data.type === 'inkling-encrypted-backup') {
+      throw new Error(
+        'This Inkling backup was written by the old encrypted sync, which has been removed. ' +
+        'Decrypt it once with  node scripts/decrypt-backup.mjs --url <sync server> --token <token>  ' +
+        'then import the result in Inkling and push it, which replaces the encrypted copy.'
+      );
     }
     return { data: body.data, revision: body.revision ?? null, updatedAt: body.updatedAt ?? null };
   }
 
-  async push(data, expectedRevision, encryption = null) {
-    const outgoing = encryption
-      ? await encryptSyncPayload(data, await this.#key(encryption), encryption.salt, encryption.iterations)
-      : data;
+  async push(data, expectedRevision) {
     const res = await this.fetch(`${this.url}/api/sync`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ token: this.token, data: outgoing, expectedRevision }),
+      body: JSON.stringify({ token: this.token, data, expectedRevision }),
     });
     const body = await this.#json(res);
     if (res.status === 409) {
@@ -103,7 +66,7 @@ export class SyncClient {
   async mutate(apply, { attempts = 4 } = {}) {
     let lastConflict = null;
     for (let n = 0; n < attempts; n++) {
-      const { data, revision, encryption } = await this.pull();
+      const { data, revision } = await this.pull();
       if (!data) throw new Error('No backup found for this token yet. Open Inkling and let it sync once first.');
 
       const draft = structuredClone(data);
@@ -112,7 +75,7 @@ export class SyncClient {
 
       draft.exportedAt = new Date().toISOString();
       try {
-        const pushed = await this.push(draft, revision ?? 0, encryption);
+        const pushed = await this.push(draft, revision ?? 0);
         return { aborted: false, result, revision: pushed.revision, data: draft };
       } catch (e) {
         if (!e.conflict) throw e;

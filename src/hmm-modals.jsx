@@ -1,7 +1,7 @@
 // hmm-modals.jsx — Modals, toasts, command palette
 const { useState, useContext, useEffect, useMemo, useRef } = React;
-const { AppCtx, S, genId, charBg, charFg, GistSync, RailwaySync, SyncCrypto,
-  isEncryptedSyncBlob, openSyncBackup, normalizeGroupReplies,
+const { AppCtx, S, genId, charBg, charFg, GistSync, RailwaySync,
+  normalizeGroupReplies,
   validateTextboxFont, isMonospaceMetrics, applyTextboxFont, textboxFontMetrics, TEXTBOX_FONT_MAX_BYTES,
   callAI, compressImage, uploadImage, CHANGELOG, testProvider,
   assistFeedbackAdd, assistFeedbackBlock, classifyAIError, auditCardPrompt, normalizeAuditFindings,
@@ -4254,40 +4254,6 @@ function SyncModal({ onClose }) {
 
   const setS = (type, msg) => setStatus({ type, msg });
 
-  // D29: encryption lives with the Railway provider (the gist is a different
-  // host with a different credential). meta is the public half — salt,
-  // iterations, fingerprint — never the passphrase.
-  const [cryptoMeta, setCryptoMeta] = useState(() => SyncCrypto.meta());
-  const [cryptoUnlocked, setCryptoUnlocked] = useState(() => SyncCrypto.unlocked());
-  const [cryptoPass, setCryptoPass] = useState('');
-  const [cryptoPass2, setCryptoPass2] = useState('');
-  const [cryptoOld, setCryptoOld] = useState('');
-  const [cryptoRemember, setCryptoRemember] = useState(true);
-  const refreshCrypto = () => { setCryptoMeta(SyncCrypto.meta()); setCryptoUnlocked(SyncCrypto.unlocked()); setKeys(GistSync.keysSummary()); };
-  const clearCryptoFields = () => { setCryptoPass(''); setCryptoPass2(''); setCryptoOld(''); };
-
-  // Which keys the next push carries, and whether they can be sealed yet.
-  const [keys, setKeys] = useState(() => GistSync.keysSummary());
-  const [syncApiKeys, setSyncApiKeys] = useState(() => !!S.settings().syncApiKeys);
-  const setSyncProviderKeys = (v) => {
-    setSyncApiKeys(v);
-    S.saveSettings({ ...S.settings(), syncApiKeys: v });
-    setKeys(GistSync.keysSummary());
-  };
-  const keysNote = (res) => {
-    const included = (res && res.keys) || 0;
-    if (included) return ` · ${included} key${included === 1 ? '' : 's'} included, encrypted`;
-    const wanted = GistSync.keysSummary();
-    if (!wanted.count) return '';
-    return ' · no keys were included: unlock sync encryption (or set a passphrase) to carry them';
-  };
-
-  useEffect(() => {
-    // The remembered key loads asynchronously at boot; re-check when the modal
-    // opens so it doesn't show LOCKED for a session that is already unlocked.
-    SyncCrypto.loadRemembered().then(refreshCrypto);
-  }, []);
-
   const saveToken = (t) => { setToken(t); localStorage.setItem('hmm_gh_token', t); };
   const saveGist  = (g) => { setGistId(g); localStorage.setItem('hmm_gh_gist', g); };
 
@@ -4300,16 +4266,6 @@ function SyncModal({ onClose }) {
     // F42: chats are lazy now, so comparing counts waits for the full load.
     const stats = await GistSync.previewRestore(data);
     setRestorePrompt({ data, source, stats });
-  };
-  // Applied keys are part of the restore; encrypted-but-locked keys are worth
-  // saying out loud so nobody wonders where their Tavily key went.
-  const secretsNote = (sec) => {
-    if (!sec || !sec.state || sec.state === 'none') return '';
-    if (sec.state === 'applied') return ` · ${sec.count} key${sec.count === 1 ? '' : 's'} restored`;
-    if (sec.state === 'locked') return ' · this backup holds encrypted keys — UNLOCK to apply them';
-    if (sec.state === 'needs-passphrase') return ' · this backup holds encrypted keys — set up sync encryption with the passphrase used on the other device to apply them';
-    if (sec.state === 'wrong-passphrase') return ' · the keys in this backup were sealed with a different passphrase, so they were not applied';
-    return '';
   };
   const restoreCounts = st => {
     if (!st) return 'No local data to compare.';
@@ -4333,15 +4289,15 @@ function SyncModal({ onClose }) {
       const stats = await GistSync.restorePayload(data, { mode: restoreMode });
       setRestorePrompt(null);
       if (restoreMode === 'replace') {
-        setS('success', `Replaced local data with the ${source} backup${secretsNote(stats && stats.secrets)} — reloading…`);
+        setS('success', `Replaced local data with the ${source} backup — reloading…`);
         ctx.addToast('Data replaced — reloading...', 'success');
         setTimeout(() => window.location.reload(), 1400);
       } else if (stats && stats.changed > 0) {
-        setS('success', `Merged ${stats.changed} change${stats.changed === 1 ? '' : 's'} from the ${source} backup${secretsNote(stats.secrets)} — reloading…`);
+        setS('success', `Merged ${stats.changed} change${stats.changed === 1 ? '' : 's'} from the ${source} backup — reloading…`);
         ctx.addToast('Backup merged — reloading...', 'success');
         setTimeout(() => window.location.reload(), 1400);
       } else {
-        setS('info', 'Already up to date — nothing to merge.' + secretsNote(stats && stats.secrets));
+        setS('info', 'Already up to date — nothing to merge.');
       }
     } catch (e) { setS('error', e.message); }
   };
@@ -4379,185 +4335,25 @@ function SyncModal({ onClose }) {
     setBusy(false);
   };
 
-  // Second device joining a backup that is already encrypted: open it with the
-  // backup's own KDF parameters, keep that key here, then offer the usual
-  // merge/replace restore from what was decrypted. Without this the device
-  // minted a fresh salt, so its pushes and the other device's could never be
-  // read by each other.
-  const joinEncryptedBackup = async (remote, url, token) => {
-    const { data: envelope, revision } = await RailwaySync.pullRaw(url, token);
-    if (!isEncryptedSyncBlob(envelope)) {
-      throw new Error('The backup on the server changed while joining — press ENABLE ENCRYPTION again.');
-    }
-    const opened = await openSyncBackup(envelope, cryptoPass);
-    await SyncCrypto.adopt(opened, { remember: cryptoRemember });
-    // The restore below does not push, so without the server's revision this
-    // device's first push would conflict with the version it just read.
-    if (revision != null) S.setSyncRevision(revision);
-    if (remote && remote.updatedAt) localStorage.setItem('hmm_railway_last_sync', remote.updatedAt);
-    clearCryptoFields(); refreshCrypto();
-    ctx.addToast('Joined the encrypted backup', 'success');
-    setS('success', `Passphrase accepted — this device now shares the backup's key${revision != null ? ` (revision ${revision})` : ''}. Choose what to restore below.`);
-    await askRestore(opened.data, 'Railway');
-  };
-
-  // Enabling encrypts locally first, then replaces the plaintext backup with
-  // an encrypted one in the same action. A failed upload leaves encryption on
-  // for this device but says plainly that the server copy is still plaintext.
-  const doEnableCrypto = async () => {
-    if (cryptoPass.trim().length < 8) { setS('error', 'Use a passphrase of at least 8 characters'); return; }
-    if (cryptoPass !== cryptoPass2) { setS('error', 'The two passphrases do not match'); return; }
-    if (railwayToken.trim() && cryptoPass.trim() === railwayToken.trim()) {
-      setS('error', 'Use a passphrase different from the sync token — the server already knows that value');
-      return;
-    }
-    setBusy(true); setStatus(null);
-    try {
-      // Join, don't replace: if the server already holds ciphertext, this
-      // passphrase unlocks it and the device adopts its salt and restores from
-      // it. A new salt here is what split the two copies apart before.
-      const remote = (provider !== 'gist' && railwayUrl.trim() && railwayToken.trim().length >= 8)
-        ? await RailwaySync.meta(railwayUrl.trim(), railwayToken.trim()).catch(() => null)
-        : null;
-      if (remote && remote.encrypted) {
-        try { await joinEncryptedBackup(remote, railwayUrl.trim(), railwayToken.trim()); }
-        catch (e) { setS('error', e.message); }
-        return;
-      }
-      // A gist only encrypts its key block, but that block has a salt too. If
-      // this passphrase opens it, adopt that salt so the keys another device
-      // sealed stay readable here. A passphrase that does not open it falls
-      // through to a fresh key instead of blocking setup.
-      if (provider === 'gist' && token.trim() && gistId.trim()) {
-        const existing = await GistSync.pull(token.trim(), gistId.trim()).catch(() => null);
-        if (existing && isEncryptedSyncBlob(existing.secrets)) {
-          try {
-            const opened = await openSyncBackup(existing.secrets, cryptoPass);
-            await SyncCrypto.adopt(opened, { remember: cryptoRemember });
-            clearCryptoFields(); refreshCrypto();
-            setS('success', `Passphrase accepted — this device now shares the gist's key. Press PULL to restore; the ${existing.secretsCount || 0} key(s) it carries will be applied.`);
-            ctx.addToast('Joined the gist backup', 'success');
-            return;
-          } catch { /* different passphrase: set up a fresh key below */ }
-        }
-      }
-      await SyncCrypto.enable(cryptoPass, { remember: cryptoRemember });
-      clearCryptoFields(); refreshCrypto();
-      if (provider === 'gist') {
-        setS('success', `Encryption is on for this device. Press PUSH to save the backup with your ${GistSync.keysSummary().count} key(s) sealed inside it.`);
-        ctx.addToast('Encryption enabled', 'success');
-        return;
-      }
-      if (railwayUrl.trim() && railwayToken.trim()) {
-        const replace = window.confirm(
-          'Replace the backup on the sync server with this device\'s encrypted copy?\n\n' +
-          'The plaintext copy is removed. Anything another device pushed since this one last synced will be overwritten.\n\n' +
-          'There is no recovery if you forget the passphrase.'
-        );
-        if (!replace) {
-          setS('info', 'Encryption is on for this device. Nothing was uploaded — use PUSH in SYNC ACTIONS to replace the plaintext backup.');
-          return;
-        }
-        const res = await RailwaySync.push(railwayUrl.trim(), railwayToken.trim(), null);
-        if (res.revision != null) S.setSyncRevision(res.revision);
-        if (res.updatedAt) localStorage.setItem('hmm_railway_last_sync', res.updatedAt);
-        setS('success', 'Encryption on — the plaintext backup was replaced with an encrypted one. A device without the passphrase is now refused.');
-        ctx.addToast('Backup encrypted', 'success');
-      } else {
-        setS('info', 'Encryption is on for this device. Add the service URL and token, then push to replace any plaintext backup.');
-      }
-    } catch (e) {
-      setS('error', 'Encryption is on for this device, but the encrypted upload failed: ' + e.message + '. The stored backup is still plaintext until a push succeeds.');
-    } finally { setBusy(false); }
-  };
-
-  const doUnlockCrypto = async () => {
-    setBusy(true); setStatus(null);
-    try {
-      await SyncCrypto.unlock(cryptoPass);
-      clearCryptoFields(); refreshCrypto();
-      // Anything edited while locked is still only local; let auto-sync push it
-      // now that a key is available (the handler exists only when sync is on).
-      if (window.__hmmOnDataChange) window.__hmmOnDataChange();
-      setS('success', 'Sync unlocked for this session');
-    } catch (e) { setS('error', e.message); }
-    finally { setBusy(false); }
-  };
-
-  const doLockCrypto = () => {
-    SyncCrypto.lock();
-    clearCryptoFields(); refreshCrypto();
-    setS('info', 'Locked. Auto-sync pauses until you unlock again — the key is gone from this browser.');
-  };
-
   // Local-only reset: a device that cannot decrypt the stored backup (or no
   // longer reaches the right server) gets a clean slate to reconnect with,
   // without risking characters, chats or the backup itself.
   const doResetSync = () => {
     const ok = window.confirm(
       'Reset sync on this device?\n\n' +
-      'This forgets the sync server URL, token, auto-sync setting, passphrase setup, remembered key and last-seen revision here. ' +
+      'This forgets the sync server URL, token, auto-sync setting and last-seen revision here. ' +
       'An MCP setup that uses this server is forgotten too.\n\n' +
       'Your characters and chats stay on this device, and nothing on the sync server is deleted or changed.\n\n' +
-      'Re-enter the URL and token (and the passphrase you used on the other device) to reconnect.'
+      'Re-enter the URL and token to reconnect.'
     );
     if (!ok) return;
     ['hmm_railway_url', 'hmm_railway_token', 'hmm_railway_autosync', 'hmm_gh_token', 'hmm_gh_gist', 'hmm_sync_provider']
       .forEach(k => localStorage.removeItem(k));
-    SyncCrypto.reset();
+    ['hmm_sync_revision', 'hmm_railway_last_sync'].forEach(k => localStorage.removeItem(k));
     setRailwayUrl(''); setRailwayToken(''); setRailwayAutoSync(false);
     setToken(''); setGistId(''); setProvider('gist');
-    setCryptoMeta(null); setCryptoUnlocked(false);
-    clearCryptoFields();
-    setKeys(GistSync.keysSummary());
     notifyRailwayConfigChanged();
     setS('success', 'Sync reset on this device — enter your server URL and token to reconnect. Nothing was deleted.');
-  };
-
-  const doChangeCryptoPass = async (force = false) => {
-    if (!railwayUrl.trim() || !railwayToken.trim()) {
-      setS('error', 'Add the service URL and sync token first — changing the passphrase re-uploads the backup.');
-      return;
-    }
-    if (cryptoPass.trim().length < 8) { setS('error', 'Use a new passphrase of at least 8 characters'); return; }
-    if (cryptoPass !== cryptoPass2) { setS('error', 'The two new passphrases do not match'); return; }
-    setBusy(true); setStatus(null);
-    try {
-      // Uploads the re-keyed blob first, then commits the new key locally, so
-      // a failed upload cannot strand this device with a key the server's copy
-      // isn't encrypted with. `force` opts out of optimistic concurrency after
-      // the user has chosen to overwrite a newer backup.
-      const res = await SyncCrypto.changePassphrase(cryptoOld, cryptoPass, {
-        remember: cryptoRemember,
-        push: envelope => RailwaySync.send(railwayUrl.trim(), railwayToken.trim(), envelope, force ? null : S.syncRevision()),
-      });
-      if (res && res.revision != null) S.setSyncRevision(res.revision);
-      if (res && res.updatedAt) localStorage.setItem('hmm_railway_last_sync', res.updatedAt);
-      clearCryptoFields(); refreshCrypto();
-      setS('success', 'Passphrase changed — the backup was re-encrypted and re-uploaded.');
-      ctx.addToast('Passphrase changed', 'success');
-    } catch (e) {
-      if (e.conflict) {
-        // Nothing was re-keyed and the local passphrase is untouched, so the
-        // user can pull that newer backup first and run this again.
-        setBusy(false);
-        const merge = window.confirm(
-          `This backup changed on another device${e.remoteRevision != null ? ` (revision ${e.remoteRevision})` : ''}.\n\n` +
-          'The passphrase was NOT changed.\n\n' +
-          'OK = pull and merge that version first (change the passphrase again afterwards)\n' +
-          "Cancel = overwrite it with this device's data and change the passphrase anyway"
-        );
-        if (!merge) { await doChangeCryptoPass(true); return; }
-        await doRailwayPull();
-        return;
-      }
-      setS('error', 'Passphrase change failed: ' + e.message + '. Your existing passphrase still works.');
-    } finally { setBusy(false); }
-  };
-
-  const downloadPlaintextBackup = () => {
-    // The escape hatch the "no recovery" warning promises.
-    ctx.exportAll();
   };
 
   const doPush = async () => {
@@ -4567,8 +4363,7 @@ function SyncModal({ onClose }) {
       const res = await GistSync.push(token.trim(), gistId.trim() || null);
       const id = typeof res === 'string' ? res : res.id;
       saveGist(id);
-      setKeys(GistSync.keysSummary());
-      setS('success', `Saved to gist ${id.slice(0,8)}… — all data synced ✓${keysNote(res)}`);
+      setS('success', `Saved to gist ${id.slice(0,8)}… — all data synced ✓`);
       ctx.addToast('Synced to GitHub', 'success');
     } catch(e) { setS('error', e.message); }
     setBusy(false);
@@ -4618,11 +4413,8 @@ function SyncModal({ onClose }) {
             Characters, conversations, personas, lorebook &amp; preferences get saved to a <strong>private GitHub Gist</strong> on your account.
             Load it back on any device by entering the same token + gist ID.<br/>
             <span style={{ color: 'var(--accent2)' }}>
-              API keys are never written in the clear: search and image-host keys travel inside an encrypted block when a passphrase is set, and your jailbreak prompt stays on this device.
+              API keys and your jailbreak prompt stay on this device — GitHub reports and revokes a readable key it finds in a gist, so they are never uploaded.
             </span>
-            <div style={{ marginTop: 6, color: 'var(--warning)' }}>
-              The rest of a gist backup is plaintext (GitHub does not scan a readable key into silence — it reports and revokes one), so nothing here is end-to-end encrypted. Only the Railway provider encrypts the whole backup.
-            </div>
             <div style={{ marginTop: 8 }}>
               <button className="btn-secondary btn-sm" onClick={() => ctx.openModal('mcp-setup')}>CONNECT CLAUDE (MCP) →</button>
               <span style={{ marginLeft: 8, fontSize: 10, color: 'var(--text3)' }}>let Claude Code / Desktop create &amp; edit characters</span>
@@ -4687,7 +4479,7 @@ function SyncModal({ onClose }) {
             Syncs to your own small sync server on Railway (see <code>server/</code> in the repo) backed by Postgres, instead of a GitHub gist.
             Same data, same token on every device.<br/>
             <span style={{ color: 'var(--accent2)' }}>
-              Search and image-host keys travel with the backup, encrypted with your sync passphrase; your jailbreak prompt stays on this device.
+              The backup is plain JSON, so anything that can reach the server with your token can read it. API keys and your jailbreak prompt stay on this device.
             </span>
           </div>
 
@@ -4747,124 +4539,12 @@ function SyncModal({ onClose }) {
           </>
           )}
 
-          {(
-            <div style={{ marginTop: 20, border: '1px solid var(--border2)', background: 'var(--surface2)', padding: '14px 16px' }}>
-              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 8 }}>
-                <div style={{ fontSize: 10, fontWeight: 700, letterSpacing: '0.14em', color: 'var(--text3)' }}>SYNC ENCRYPTION</div>
-                <span style={{
-                  fontSize: 9, fontWeight: 700, letterSpacing: '0.1em', padding: '2px 7px', border: '1px solid var(--border2)',
-                  color: !cryptoMeta ? 'var(--text3)' : cryptoUnlocked ? 'var(--accent)' : 'var(--warning)',
-                }}>
-                  {!cryptoMeta ? 'OFF' : cryptoUnlocked ? 'ON · UNLOCKED' : 'ON · LOCKED'}
-                </span>
-              </div>
-              <div style={{ fontSize: 11, color: 'var(--text2)', lineHeight: 1.8, marginBottom: 12 }}>
-                {provider === 'gist'
-                  ? <>Seals your API keys with AES-GCM before they leave this device, so the gist only ever holds ciphertext. The rest of a gist backup stays readable, which is why keys are never written into it in the clear — GitHub reports a readable token it finds in a gist and revokes it.</>
-                  : <>Encrypts the whole backup with AES-GCM before it leaves this device. The server only ever stores ciphertext and never receives the passphrase.</>}
-                {cryptoMeta && cryptoUnlocked && (
-                  <span style={{ display: 'block', fontSize: 10, color: 'var(--text3)', marginTop: 4 }}>
-                    Key fingerprint {cryptoMeta.fingerprint} · {cryptoMeta.remember ? 'remembered on this device' : 'this session only'}
-                  </span>
-                )}
-                <span style={{ display: 'block', color: 'var(--warning)', marginTop: 6 }}>
-                  There is no recovery: if the passphrase is lost, {provider === 'gist' ? 'the keys inside the gist' : 'the server copy'} cannot be read. Download a plaintext backup first if you are unsure.
-                </span>
-              </div>
-
-              <div style={{ borderTop: '1px solid var(--border2)', paddingTop: 10, marginBottom: 12, display: 'flex', flexWrap: 'wrap', gap: 10, alignItems: 'center', justifyContent: 'space-between' }}>
-                <div style={{ fontSize: 11, color: 'var(--text2)', lineHeight: 1.6 }}>
-                  {keys.count} key{keys.count === 1 ? '' : 's'} in the next backup
-                  <div style={{ fontSize: 10, color: keys.encrypted || !keys.count ? 'var(--text3)' : 'var(--warning)' }}>
-                    {!keys.count
-                      ? 'Set a Tavily, Brave or image-host key in Settings and it will ride along.'
-                      : keys.encrypted
-                        ? 'Sealed and ready — a second device gets them by restoring with the same passphrase.'
-                        : keys.encryptionEnabled
-                          ? 'Locked — unlock above to include them.'
-                          : 'No passphrase yet, so no key leaves this device.'}
-                  </div>
-                </div>
-                <label style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 11, cursor: 'pointer' }}>
-                  <input type="checkbox" checked={syncApiKeys} onChange={e => setSyncProviderKeys(e.target.checked)} style={{ width: 14, height: 14, accentColor: 'var(--accent)', flexShrink: 0 }} />
-                  Also sync provider API keys
-                </label>
-              </div>
-
-              {!cryptoMeta && (
-                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12 }}>
-                  <div className="form-group" style={{ marginBottom: 0 }}>
-                    <label className="form-label">PASSPHRASE (8+ CHARS)</label>
-                    <input type="password" className="form-input" value={cryptoPass} onChange={e => setCryptoPass(e.target.value)} placeholder="Long, and different from the token" />
-                  </div>
-                  <div className="form-group" style={{ marginBottom: 0 }}>
-                    <label className="form-label">CONFIRM PASSPHRASE</label>
-                    <input type="password" className="form-input" value={cryptoPass2} onChange={e => setCryptoPass2(e.target.value)} />
-                  </div>
-                  <label style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 12, cursor: 'pointer', gridColumn: '1 / -1' }}>
-                    <input type="checkbox" checked={cryptoRemember} onChange={e => setCryptoRemember(e.target.checked)} style={{ width: 14, height: 14, accentColor: 'var(--accent)', flexShrink: 0 }} />
-                    Remember on this device (otherwise you unlock after each launch)
-                  </label>
-                  <div style={{ gridColumn: '1 / -1', fontSize: 10, color: 'var(--text3)', lineHeight: 1.7 }}>
-                    Already encrypted from another device? With the token (and server URL or gist ID) filled in above, entering that device&apos;s passphrase here joins the stored backup: this device adopts the backup&apos;s own salt and key, then offers a restore, instead of replacing it with a copy only it can read.
-                  </div>
-                  <div style={{ display: 'flex', gap: 8, gridColumn: '1 / -1', flexWrap: 'wrap' }}>
-                    <button className="btn-primary" onClick={doEnableCrypto} disabled={busy}>ENABLE ENCRYPTION</button>
-                    <button className="btn-secondary" onClick={downloadPlaintextBackup} disabled={busy}>DOWNLOAD PLAINTEXT BACKUP</button>
-                  </div>
-                </div>
-              )}
-
-              {cryptoMeta && !cryptoUnlocked && (
-                <div style={{ display: 'flex', gap: 8, alignItems: 'flex-end', flexWrap: 'wrap' }}>
-                  <div className="form-group" style={{ flex: 1, minWidth: 220, marginBottom: 0 }}>
-                    <label className="form-label">PASSPHRASE</label>
-                    <input
-                      type="password" className="form-input" value={cryptoPass}
-                      onChange={e => setCryptoPass(e.target.value)}
-                      onKeyDown={e => { if (e.key === 'Enter' && cryptoPass) doUnlockCrypto(); }}
-                      placeholder="Unlock this device"
-                    />
-                  </div>
-                  <button className="btn-primary" onClick={doUnlockCrypto} disabled={busy || !cryptoPass}>UNLOCK</button>
-                  <button className="btn-secondary" onClick={downloadPlaintextBackup} disabled={busy}>DOWNLOAD PLAINTEXT BACKUP</button>
-                </div>
-              )}
-
-              {cryptoMeta && cryptoUnlocked && (
-                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12 }}>
-                  <div className="form-group" style={{ marginBottom: 0 }}>
-                    <label className="form-label">CURRENT PASSPHRASE</label>
-                    <input type="password" className="form-input" value={cryptoOld} onChange={e => setCryptoOld(e.target.value)} />
-                  </div>
-                  <div className="form-group" style={{ marginBottom: 0 }}>
-                    <label className="form-label">NEW PASSPHRASE</label>
-                    <input type="password" className="form-input" value={cryptoPass} onChange={e => setCryptoPass(e.target.value)} />
-                  </div>
-                  <div className="form-group" style={{ marginBottom: 0 }}>
-                    <label className="form-label">CONFIRM NEW PASSPHRASE</label>
-                    <input type="password" className="form-input" value={cryptoPass2} onChange={e => setCryptoPass2(e.target.value)} />
-                  </div>
-                  <label style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 12, cursor: 'pointer', alignSelf: 'end', paddingBottom: 6 }}>
-                    <input type="checkbox" checked={cryptoRemember} onChange={e => setCryptoRemember(e.target.checked)} style={{ width: 14, height: 14, accentColor: 'var(--accent)', flexShrink: 0 }} />
-                    Remember on this device
-                  </label>
-                  <div style={{ display: 'flex', gap: 8, gridColumn: '1 / -1', flexWrap: 'wrap' }}>
-                    <button className="btn-primary" onClick={doChangeCryptoPass} disabled={busy}>CHANGE PASSPHRASE</button>
-                    <button className="btn-secondary" onClick={doLockCrypto} disabled={busy}>LOCK NOW</button>
-                    <button className="btn-secondary" onClick={downloadPlaintextBackup} disabled={busy}>DOWNLOAD PLAINTEXT BACKUP</button>
-                  </div>
-                </div>
-              )}
-
-              <div style={{ borderTop: '1px solid var(--border2)', marginTop: 14, paddingTop: 10, display: 'flex', gap: 10, flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between' }}>
-                <div style={{ fontSize: 10, color: 'var(--text3)', lineHeight: 1.6, maxWidth: 380 }}>
-                  Two devices that cannot read each other&apos;s backup? Reset this device&apos;s sync setup and reconnect — your data and the server copy stay put.
-                </div>
-                <button className="btn-secondary" onClick={doResetSync} disabled={busy} style={{ color: 'var(--danger)' }}>RESET SYNC ON THIS DEVICE</button>
-              </div>
+          <div style={{ marginTop: 20, border: '1px solid var(--border2)', background: 'var(--surface2)', padding: '14px 16px', display: 'flex', gap: 10, flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between' }}>
+            <div style={{ fontSize: 10, color: 'var(--text3)', lineHeight: 1.6, maxWidth: 380 }}>
+              Two devices that will not agree? Reset this device&apos;s sync setup and reconnect — your data and the server copy stay put.
             </div>
-          )}
+            <button className="btn-secondary" onClick={doResetSync} disabled={busy} style={{ color: 'var(--danger)' }}>RESET SYNC ON THIS DEVICE</button>
+          </div>
 
           {/* Status */}
           {status && (

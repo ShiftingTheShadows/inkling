@@ -132,20 +132,10 @@ funnels through one OpenAI-compatible branch using a single shared
   (built for MCP) but the browser omits it and keeps last-write-wins, and a pull triggers
   a full `location.reload()`. Send the revision and prompt "remote changed — keep mine /
   take theirs". *(M)*
-- **D29 — done.** **End-to-end encrypt the sync blob** — the Railway backup is stored server-side
-  as an AES-GCM envelope (PBKDF2-SHA256, per-key salt, fresh IV) keyed by a separate passphrase
-  the server never sees, unlocked once per device and optionally remembered. Enabling encrypts
-  and replaces the plaintext revision; a locked device refuses to push plaintext and an
-  unencrypted client refuses to overwrite an encrypted backup (checked via the `encrypted` meta
-  flag); MCP refuses ciphertext instead of writing through it; changing the passphrase
-  re-encrypts and uploads before committing the new key, and a forgotten passphrase is
-  unrecoverable. Gist sync is unchanged and the UI says so. *(M/L)*
-  - **Decisions (answered, implemented):** a separate passphrase unlocked once per device with
-    optional remember; enabling encrypts and replaces the stored plaintext immediately; changing
-    the passphrase re-encrypts and uploads first, with no recovery path.
-  - **Operational note:** the `/api/sync/meta` `encrypted` flag only takes effect once the
-    `server/` service is redeployed. Until then pulls still detect and decrypt encrypted blobs,
-    but the pre-push guard cannot see that a backup is encrypted.
+- **D29 — done, then removed.** End-to-end encryption of the sync blob (AES-GCM, PBKDF2 passphrase)
+  shipped and was later ripped out: it was a private single-user app, and the passphrase made
+  backups unreadable to MCP agents and painful to move between devices. Backups are plain JSON;
+  keys stay on the device. `scripts/decrypt-backup.mjs` recovers a backup the old code wrote.
 - **D30 — done.** **Server hardening** — rate-limit `/api/sync` and `/api/sync/meta` (token
   guessing is unthrottled, minimum length 8), tighten CORS, add a purge path. *(S)*
 
