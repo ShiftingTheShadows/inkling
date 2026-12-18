@@ -14,6 +14,8 @@ const { parseAssistEdits, stripAssistEditStream, mergeGreetings, dedupeGreetings
 // AI-TRACE region: reasoning deltas and search activity, read the same way for
 // every provider the app talks to.
 const { thinkingLabel, normalizeSearchEvent, searchEventEmpty, searchEventHasData } = window;
+// ASSIST-IMAGES region: capped picture lists and what the model is sent.
+const { ASSIST_IMAGE_LIMIT, assistImagesAdd, assistTurnsForAI, assistImageList } = window;
 
 // Shared stroke-icon set for the command palette — same visual language as the
 // topbar/sidebar icon buttons, instead of mismatched ASCII/unicode/emoji glyphs.
@@ -1356,9 +1358,14 @@ function CharAIAssist({ form, setForm, onClose, chatMsgs = [], setChatMsgs = () 
   // model shows progress field by field instead of a bare spinner.
   const [streamFields, setStreamFields] = useState({});
   const [preview, setPreview] = useState(null);
-  const [refImage, setRefImage] = useState(null); // { dataUrl, base64, mediaType, name }
+  const [refImages, setRefImages] = useState([]); // [{ dataUrl, base64, mediaType, name }]
   const [refDragOver, setRefDragOver] = useState(false);
-  const [refCrop, setRefCrop] = useState(null); // { src, name, type } awaiting crop
+  // Files waiting for the crop dialog, one at a time, oldest first.
+  const [refCropQueue, setRefCropQueue] = useState([]); // [{ src, name, type }]
+  const refCrop = refCropQueue[0] || null;
+  // Pictures attached to the chat message being written.
+  const [chatImages, setChatImages] = useState([]); // [dataUrl]
+  const [chatDragOver, setChatDragOver] = useState(false);
   // Other characters the user picks as style/format references for the AI.
   const [exampleIds, setExampleIds] = useState([]);
   const [refOpen, setRefOpen] = useState(false);
@@ -1580,7 +1587,7 @@ function CharAIAssist({ form, setForm, onClose, chatMsgs = [], setChatMsgs = () 
     let acc = '';
     try {
       const result = await callAI(
-        base.map(m => ({ role: m.role, content: m.content })),
+        assistTurnsForAI(base),
         { name: 'Assistant' },
         // Floor the budget well above the roleplay default (often 1024) — a
         // reply plus a full edit block of field text easily overruns it, and a
@@ -1636,10 +1643,38 @@ function CharAIAssist({ form, setForm, onClose, chatMsgs = [], setChatMsgs = () 
 
   const sendChat = () => {
     const text = chatInput.trim();
-    if (!text || chatBusy) return;
-    setChatInput('');
-    runChat([...chatMsgs, { role: 'user', content: text }]);
+    if ((!text && !chatImages.length) || chatBusy) return;
+    const images = chatImages;
+    setChatInput(''); setChatImages([]);
+    runChat([...chatMsgs, { role: 'user', content: text, ...(images.length ? { images } : {}) }]);
   };
+
+  // Chat pictures skip the crop dialog — they are context for the model, not a
+  // portrait — but are still shrunk so a transcript of them stays storable.
+  const readFileAsDataUrl = file => new Promise((resolve, reject) => {
+    const r = new FileReader();
+    r.onload = ev => resolve(ev.target.result);
+    r.onerror = () => reject(new Error('could not read the file'));
+    r.readAsDataURL(file);
+  });
+  const addChatFiles = async files => {
+    const pics = [...(files || [])].filter(f => f && String(f.type || '').startsWith('image/'));
+    if (!pics.length) { if ((files || []).length) ctx.addToast('That is not an image file', 'warning'); return; }
+    try {
+      const urls = [];
+      for (const f of pics) urls.push(await compressImage(await readFileAsDataUrl(f), 1024, 0.85));
+      setChatImages(prev => {
+        const r = assistImagesAdd(prev, urls);
+        if (r.dropped) ctx.addToast(`Up to ${ASSIST_IMAGE_LIMIT} images per message — ${r.dropped} skipped`, 'warning');
+        return r.list;
+      });
+    } catch (err) {
+      ctx.addToast(`Could not read that image: ${err.message}`, 'error');
+    }
+  };
+  const imagesFromClipboard = e => [...(e.clipboardData?.items || [])]
+    .map(it => it.kind === 'file' ? it.getAsFile() : null)
+    .filter(f => f && f.type.startsWith('image/'));
   const stopChat = () => abortRef.current?.abort();
 
   // ── Per-message actions ────────────────────────────────────────
@@ -1708,7 +1743,13 @@ function CharAIAssist({ form, setForm, onClose, chatMsgs = [], setChatMsgs = () 
     setBusy(true); setPreview(null); setMode('generate');
     beginAbort();
     try {
-      const convo = chatMsgs.map(m => `${m.role === 'user' ? 'USER' : 'ASSISTANT'}: ${m.content}`).join('\n\n');
+      const convo = chatMsgs.map(m => {
+        const n = m.role === 'user' ? assistImageList(m.images).length : 0;
+        return `${m.role === 'user' ? 'USER' : 'ASSISTANT'}: ${m.content}${n ? `\n[attached ${n} image${n === 1 ? '' : 's'}]` : ''}`;
+      }).join('\n\n');
+      // The newest chat pictures ride along, so appearance drawn from an image
+      // survives into the fields.
+      const pics = assistTurnsForAI(chatMsgs).flatMap(t => Array.isArray(t.content) ? t.content.filter(b => b.type === 'image') : []);
       const sys = `You are turning a character-design conversation into finished character fields for AI roleplay.${settingsNow.assistStyleGuidelines?.trim() ? `\n\nStyle guidelines:\n${settingsNow.assistStyleGuidelines.trim()}` : ''}${FORMAT_TEMPLATE_HINTS[settingsNow.charFormatTemplate] || ''}${examplesBlock()}${assistFeedbackBlock(feedback)}
 
 Return ONLY valid JSON with these fields:
@@ -1718,6 +1759,7 @@ Base every field on what the conversation established. Where the conversation is
       const userText = `Here is the full design conversation:\n\n${convo}\n\nName: ${form.name || '(unnamed)'}\n\nProduce the requested fields as JSON.`;
       const parsed = await generateJSON({
         system: sys, userText, settings: { ...settingsNow, _genTemp: 0.6 },
+        content: pics.length ? txt => [...pics, { type: 'text', text: txt }] : undefined,
         signal: abortRef.current?.signal,
         validate: p => selectedFields.some(f => ARRAY_FIELDS.has(f) ? (Array.isArray(p[f]) && p[f].length) : (typeof p[f] === 'string' && p[f].trim())),
       });
@@ -1743,24 +1785,33 @@ Base every field on what the conversation established. Where the conversation is
     try {
       const dataUrl = await compressImage(src, 1024, 0.85);
       const mediaType = dataUrl.startsWith('data:image/webp') ? 'image/webp' : type;
-      setRefImage({ dataUrl, base64: dataUrl.split(',')[1], mediaType, name });
+      setRefImages(prev => assistImagesAdd(prev.map(r => r.dataUrl), [dataUrl]).added
+        ? [...prev, { dataUrl, base64: dataUrl.split(',')[1], mediaType, name }]
+        : prev);
     } catch (err) {
       ctx.addToast(`Could not read that image: ${err.message}`, 'error');
     }
   };
   // One loader for the picker, drag & drop and paste: every route offers the
   // crop dialog first (SKIP CROP keeps the image whole), then compresses.
-  const loadRefFile = file => {
-    if (!file) return;
-    if (!String(file.type || '').startsWith('image/')) { ctx.addToast('That is not an image file', 'warning'); return; }
-    const reader = new FileReader();
-    reader.onload = ev => setRefCrop({ src: ev.target.result, name: file.name || 'Pasted image', type: file.type });
-    reader.readAsDataURL(file);
+  const loadRefFiles = files => {
+    const all = [...(files || [])].filter(Boolean);
+    if (!all.length) return;
+    const pics = all.filter(f => String(f.type || '').startsWith('image/'));
+    if (!pics.length) { ctx.addToast('That is not an image file', 'warning'); return; }
+    const room = ASSIST_IMAGE_LIMIT - refImages.length - refCropQueue.length;
+    if (room <= 0) { ctx.addToast(`Up to ${ASSIST_IMAGE_LIMIT} reference images — remove one first`, 'warning'); return; }
+    if (pics.length > room) ctx.addToast(`Up to ${ASSIST_IMAGE_LIMIT} reference images — using the first ${room}`, 'warning');
+    pics.slice(0, room).forEach(file => {
+      const reader = new FileReader();
+      reader.onload = ev => setRefCropQueue(q => [...q, { src: ev.target.result, name: file.name || 'Pasted image', type: file.type }]);
+      reader.readAsDataURL(file);
+    });
   };
-  const handleRefImage = e => { const file = e.target.files?.[0]; e.target.value = ''; loadRefFile(file); };
+  const handleRefImage = e => { const files = [...(e.target.files || [])]; e.target.value = ''; loadRefFiles(files); };
   const handleRefDrop = e => {
     e.preventDefault(); setRefDragOver(false);
-    loadRefFile(e.dataTransfer?.files?.[0]);
+    loadRefFiles(e.dataTransfer?.files);
   };
 
   // Paste an image anywhere in the panel (outside a text field) to use it as the
@@ -1770,14 +1821,12 @@ Base every field on what the conversation established. Where the conversation is
     const onPaste = e => {
       const tag = (e.target?.tagName || '').toLowerCase();
       if (tag === 'input' || tag === 'textarea') return;
-      const file = [...(e.clipboardData?.items || [])]
-        .map(it => it.kind === 'file' ? it.getAsFile() : null)
-        .find(f => f && f.type.startsWith('image/'));
-      if (file) { e.preventDefault(); loadRefFile(file); }
+      const files = imagesFromClipboard(e);
+      if (files.length) { e.preventDefault(); loadRefFiles(files); }
     };
     window.addEventListener('paste', onPaste);
     return () => window.removeEventListener('paste', onPaste);
-  }, [mode]);
+  }, [mode, refImages.length, refCropQueue.length]);
 
   // Generate/improve the given fields; `context` (other already-generated fields)
   // keeps a single-field regenerate consistent with the rest of the preview
@@ -1798,7 +1847,7 @@ Base every field on what the conversation established. Where the conversation is
       .filter(Boolean).join('\n\n');
     const isImprove = !!existing;
 
-    const sysMsg = `You are a creative character designer for AI roleplay. Generate character details in JSON format.${settingsNow.assistStyleGuidelines?.trim() ? `\n\nStyle guidelines to follow:\n${settingsNow.assistStyleGuidelines.trim()}` : ''}${FORMAT_TEMPLATE_HINTS[settingsNow.charFormatTemplate] || ''}${guidelines ? `\n\nGuidelines to follow:\n${guidelines}` : ''}${examplesBlock()}${assistFeedbackBlock(feedback)}${refImage ? `\n\nA reference image is attached — base the character's physical appearance and vibe on what you see in it.` : ''}
+    const sysMsg = `You are a creative character designer for AI roleplay. Generate character details in JSON format.${settingsNow.assistStyleGuidelines?.trim() ? `\n\nStyle guidelines to follow:\n${settingsNow.assistStyleGuidelines.trim()}` : ''}${FORMAT_TEMPLATE_HINTS[settingsNow.charFormatTemplate] || ''}${guidelines ? `\n\nGuidelines to follow:\n${guidelines}` : ''}${examplesBlock()}${assistFeedbackBlock(feedback)}${refImages.length ? `\n\n${refImages.length === 1 ? 'A reference image is attached' : `${refImages.length} reference images are attached`} — base the character's physical appearance and vibe on what you see ${refImages.length === 1 ? 'in it' : 'in them (treat them as the same character seen from different angles or moments, unless the user says otherwise)'}.` : ''}
 
 Return ONLY valid JSON with these fields (only include requested ones):
 ${selectedFields.map(f => ARRAY_FIELDS.has(f) ? `"${f}": ["...", "..."]` : `"${f}": "..."`).join(',\n')}
@@ -1842,9 +1891,9 @@ EDIT RULES — this is an edit, not a rewrite:
     const callSettings = { ...settingsNow, webSearch: webSearchActive, _genTemp: isImprove ? 0.4 : 0.8 };
 
     // Build message content (multimodal if a reference image is attached)
-    const buildContent = (txt) => refImage
+    const buildContent = (txt) => refImages.length
       ? [
-          { type: 'image', source: { type: 'base64', media_type: refImage.mediaType, data: refImage.base64 } },
+          ...refImages.map(r => ({ type: 'image', source: { type: 'base64', media_type: r.mediaType, data: r.base64 } })),
           { type: 'text', text: txt },
         ]
       : txt;
@@ -1885,7 +1934,7 @@ EDIT RULES — this is an edit, not a rewrite:
   };
 
   const run = async () => {
-    if (!prompt.trim() && !refImage) { ctx.addToast('Describe your character or attach a reference image', 'warning'); return; }
+    if (!prompt.trim() && !refImages.length) { ctx.addToast('Describe your character or attach a reference image', 'warning'); return; }
     const selectedFields = Object.entries(fields).filter(([,v]) => v).map(([k]) => k);
     if (!selectedFields.length) { ctx.addToast('Select at least one field', 'warning'); return; }
     setBusy(true); setPreview(null); setLastError(null);
@@ -1951,8 +2000,8 @@ EDIT RULES — this is an edit, not a rewrite:
     // and the alt-greeting editor below still lets you hand-add more after.
     setForm(f => ({ ...f, ...preview }));
     // Optionally adopt the reference image as the avatar if none set
-    if (refImage && (!form.avatar || form.avatar.startsWith('/assets/'))) {
-      setForm(f => ({ ...f, avatar: refImage.dataUrl }));
+    if (refImages.length && (!form.avatar || form.avatar.startsWith('/assets/'))) {
+      setForm(f => ({ ...f, avatar: refImages[0].dataUrl }));
     }
     ctx.addToast('Character fields updated', 'success');
     onClose();
@@ -2094,25 +2143,32 @@ EDIT RULES — this is an edit, not a rewrite:
       {mode === 'generate' && (
       <div style={{ display: 'flex', gap: 10, marginBottom: 12, alignItems: 'stretch' }}>
         <div style={{ flex: 1 }}>
-          <label className="form-label">REFERENCE IMAGE (optional)</label>
-          {refImage ? (
-            <div className="assist-ref-drop" style={{ flexDirection: 'row', alignItems: 'center', gap: 8, borderStyle: 'solid', cursor: 'default' }}>
-              <img src={refImage.dataUrl} alt="reference" style={{ width: 40, height: 40, objectFit: 'cover', border: '1px solid var(--border2)', flexShrink: 0 }} />
-              <span style={{ fontSize: 10, color: 'var(--text2)', flex: 1, textAlign: 'left' }}>
-                {refImage.name || 'Image'} attached — appearance will follow it
+          <label className="form-label">REFERENCE IMAGES (optional · up to {ASSIST_IMAGE_LIMIT})</label>
+          {refImages.length > 0 && (
+            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginBottom: 6 }}>
+              {refImages.map((r, i) => (
+                <div key={i} style={{ position: 'relative', width: 44, height: 44 }} title={r.name || 'Image'}>
+                  <img src={r.dataUrl} alt={`reference ${i + 1}`} style={{ width: 44, height: 44, objectFit: 'cover', border: '1px solid var(--border2)', display: 'block' }} />
+                  <button type="button" className="msg-action-btn danger" style={{ position: 'absolute', top: -6, right: -6, width: 16, height: 16, fontSize: 10, padding: 0 }}
+                    onClick={() => setRefImages(prev => prev.filter((_, j) => j !== i))} title="Remove this reference image">×</button>
+                </div>
+              ))}
+              <span style={{ fontSize: 10, color: 'var(--text2)', alignSelf: 'center' }}>
+                {refImages.length} attached — appearance will follow {refImages.length === 1 ? 'it' : 'them'}
+                {refImages.length > 1 && <> · <button type="button" className="assist-undo-clear" onClick={() => setRefImages([])}>clear all</button></>}
               </span>
-              <button type="button" className="msg-action-btn danger" style={{ width: 24, height: 24 }} onClick={() => setRefImage(null)} title="Remove reference image">×</button>
             </div>
-          ) : (
+          )}
+          {refImages.length + refCropQueue.length < ASSIST_IMAGE_LIMIT && (
             <label
               className={`assist-ref-drop${refDragOver ? ' over' : ''}`}
               onDragOver={e => { e.preventDefault(); if (!refDragOver) setRefDragOver(true); }}
               onDragLeave={() => setRefDragOver(false)}
               onDrop={handleRefDrop}
             >
-              <span style={{ fontSize: 10, fontWeight: 700, letterSpacing: '0.08em' }}>⬆ ATTACH IMAGE</span>
-              <span style={{ fontSize: 9, color: 'var(--text3)' }}>click, drop a file, or paste</span>
-              <input type="file" accept="image/*" className="sr-only" onChange={handleRefImage} />
+              <span style={{ fontSize: 10, fontWeight: 700, letterSpacing: '0.08em' }}>⬆ {refImages.length ? 'ADD ANOTHER IMAGE' : 'ATTACH IMAGES'}</span>
+              <span style={{ fontSize: 9, color: 'var(--text3)' }}>click (pick several), drop files, or paste</span>
+              <input type="file" accept="image/*" multiple className="sr-only" onChange={handleRefImage} />
             </label>
           )}
         </div>
@@ -2180,6 +2236,13 @@ EDIT RULES — this is an edit, not a rewrite:
                     </div>
                   ) : (
                     <div className="assist-msg-text">{m.content || (isLive ? '…' : '')}</div>
+                  )}
+                  {m.role === 'user' && assistImageList(m.images).length > 0 && (
+                    <div className="assist-msg-images">
+                      {assistImageList(m.images).map((u, k) => (
+                        <a key={k} href={u} target="_blank" rel="noreferrer" title="Open full size"><img src={u} alt={`attached ${k + 1}`} /></a>
+                      ))}
+                    </div>
                   )}
                   {m.role === 'assistant' && (isLive
                     ? <AssistTrace thinking={think} live ms={elapsed} search={searchLive} unsupported={thinkUnsupported} />
@@ -2257,24 +2320,44 @@ EDIT RULES — this is an edit, not a rewrite:
               ) : null)}
             </div>
           )}
-          <div className="assist-chat-input">
+          {chatImages.length > 0 && (
+            <div className="assist-chat-attach">
+              {chatImages.map((u, i) => (
+                <div key={i} className="assist-chat-thumb">
+                  <img src={u} alt={`attached ${i + 1}`} />
+                  <button type="button" className="msg-action-btn danger" title="Remove this image"
+                    onClick={() => setChatImages(prev => prev.filter((_, j) => j !== i))}>×</button>
+                </div>
+              ))}
+            </div>
+          )}
+          <div className={`assist-chat-input${chatDragOver ? ' over' : ''}`}
+            onDragOver={e => { if ([...(e.dataTransfer?.types || [])].includes('Files')) { e.preventDefault(); if (!chatDragOver) setChatDragOver(true); } }}
+            onDragLeave={() => setChatDragOver(false)}
+            onDrop={e => { if (e.dataTransfer?.files?.length) { e.preventDefault(); setChatDragOver(false); addChatFiles(e.dataTransfer.files); } }}>
+            <label className={`btn-secondary btn-sm assist-attach${chatBusy ? ' disabled' : ''}`} title={`Attach images (up to ${ASSIST_IMAGE_LIMIT} per message) — or drop or paste them`} style={{ flexShrink: 0, cursor: 'pointer', display: 'flex', alignItems: 'center' }}>
+              📎
+              <input type="file" accept="image/*" multiple className="sr-only" disabled={chatBusy}
+                onChange={e => { const f = [...(e.target.files || [])]; e.target.value = ''; addChatFiles(f); }} />
+            </label>
             <textarea
               className="form-textarea" rows={2} value={chatInput}
               onChange={e => setChatInput(e.target.value)}
+              onPaste={e => { const f = imagesFromClipboard(e); if (f.length) { e.preventDefault(); addChatFiles(f); } }}
               onKeyDown={e => {
                 if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); sendChat(); }
                 if (e.key === 'Escape' && chatBusy) { e.preventDefault(); stopChat(); }
               }}
-              placeholder="Talk to the assistant about your character... (Enter to send, Shift+Enter for newline)"
+              placeholder="Talk to the assistant about your character... (Enter to send, Shift+Enter for newline, paste images)"
               style={{ minHeight: 48, flex: 1 }}
             />
             {chatBusy ? (
               <button className="btn-secondary btn-sm assist-stop" onClick={stopChat} style={{ flexShrink: 0 }} title="Stop generating (Esc)">■ STOP</button>
             ) : (
-              <button className="btn-primary btn-sm" onClick={sendChat} disabled={!chatInput.trim()} style={{ flexShrink: 0 }}>SEND</button>
+              <button className="btn-primary btn-sm" onClick={sendChat} disabled={!chatInput.trim() && !chatImages.length} style={{ flexShrink: 0 }}>SEND</button>
             )}
           </div>
-          <div className="assist-chat-hint">Enter sends · Shift+Enter newline · Esc stops a reply · edit your own lines to steer the answer</div>
+          <div className="assist-chat-hint">Enter sends · Shift+Enter newline · Esc stops a reply · 📎, drop or paste to add images · edit your own lines to steer the answer</div>
           <div style={{ display: 'flex', gap: 6, marginTop: 8, alignItems: 'center' }}>
             <button className="btn-primary btn-sm" onClick={busy ? stop : pullIntoFields} disabled={chatBusy || !chatMsgs.length}>
               {busy ? '■ STOP' : '⬇ PULL INTO FIELDS'}
@@ -2390,11 +2473,12 @@ EDIT RULES — this is an edit, not a rewrite:
       {refCrop && (
         <ImageCropModal
           src={refCrop.src}
-          title="CROP REFERENCE IMAGE"
+          key={refCrop.src.length + refCrop.name}
+          title={refCropQueue.length > 1 ? `CROP REFERENCE IMAGE · ${refCropQueue.length} LEFT` : 'CROP REFERENCE IMAGE'}
           confirmLabel="USE IMAGE"
-          onCancel={() => setRefCrop(null)}
-          onSkip={() => { const c = refCrop; setRefCrop(null); applyRefSrc(c.src, c.name, c.type); }}
-          onConfirm={url => { const c = refCrop; setRefCrop(null); applyRefSrc(url, c.name, 'image/webp'); }}
+          onCancel={() => setRefCropQueue(q => q.slice(1))}
+          onSkip={() => { const c = refCrop; setRefCropQueue(q => q.slice(1)); applyRefSrc(c.src, c.name, c.type); }}
+          onConfirm={url => { const c = refCrop; setRefCropQueue(q => q.slice(1)); applyRefSrc(url, c.name, 'image/webp'); }}
         />
       )}
     </div>

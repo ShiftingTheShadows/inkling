@@ -706,6 +706,13 @@ const S = {
 // fine) whenever entries are added so returning users get an auto-popup.
 const CHANGELOG = [
   {
+    version: '2026-12-18',
+    date: 'Dec 18, 2026',
+    items: [
+      'New: the character AI assist takes pictures. Quick Generate accepts up to four reference images at once (pick several, drop or paste them), and Chat it out has a 📎 button, drag-and-drop and paste for attaching images to a message, so the assistant can see what you are describing.',
+    ],
+  },
+  {
     version: '2026-12-17',
     date: 'Dec 17, 2026',
     items: [
@@ -1984,12 +1991,11 @@ async function callAI(messages, char, settings, onChunk, opts = {}) {
       if (Array.isArray(m.content)) {
         let text = m.content.find(c => c.type === 'text')?.text || '';
         if (m.narrator) text = `[NARRATOR: ${text}]`;
-        const img = m.content.find(c => c.type === 'image');
-        if (img?.source) {
-          const dataUrl = `data:${img.source.media_type};base64,${img.source.data}`;
+        const imgs = m.content.filter(c => c.type === 'image' && c.source);
+        if (imgs.length) {
           return { role: m.role, _multimodal: [
             { type: 'text', text: text || ' ' },
-            { type: 'image_url', image_url: { url: dataUrl } },
+            ...imgs.map(img => ({ type: 'image_url', image_url: { url: `data:${img.source.media_type};base64,${img.source.data}` } })),
           ], content: text };
         }
         return { role: m.role, content: text };
@@ -4251,6 +4257,64 @@ function assistFeedbackBlock(list, { max = 3 } = {}) {
 }
 /* ASSIST-FEEDBACK-END */
 
+/* ASSIST-IMAGES-START */
+// The character assist takes pictures: several reference images for Quick
+// Generate and image attachments in the chat. These helpers are the pure half —
+// they decide what is kept and what the model is sent, so a long chat full of
+// pictures cannot quietly blow the context.
+const ASSIST_IMAGE_LIMIT = 4;      // pictures on one message / one generation
+const ASSIST_IMAGE_HISTORY = 6;    // pictures from the whole chat sent per turn
+
+function assistImageList(list) {
+  return (Array.isArray(list) ? list : [])
+    .filter(x => typeof x === 'string' && /^data:image\/[a-z0-9.+-]+;base64,/i.test(x));
+}
+
+// Add to a capped list. `added` is how many fit, `dropped` how many did not.
+function assistImagesAdd(list, incoming, limit = ASSIST_IMAGE_LIMIT) {
+  const have = assistImageList(list);
+  const room = Math.max(0, limit - have.length);
+  const fresh = assistImageList(incoming).filter(u => !have.includes(u));
+  const take = fresh.slice(0, room);
+  return { list: [...have, ...take], added: take.length, dropped: fresh.length - take.length };
+}
+
+// One data URL as an Anthropic image block (what callAI converts from).
+function assistImageBlock(dataUrl) {
+  const head = dataUrl.slice(5, dataUrl.indexOf(';'));
+  return { type: 'image', source: { type: 'base64', media_type: head, data: dataUrl.split(',')[1] } };
+}
+
+// A user turn's content: plain string without pictures, blocks with them.
+function assistUserContent(text, images) {
+  const imgs = assistImageList(images);
+  const t = String(text ?? '');
+  if (!imgs.length) return t;
+  return [...imgs.map(assistImageBlock), { type: 'text', text: t || '(see the attached image)' }];
+}
+
+// The turns for one request. Only the newest `maxImages` pictures travel; an
+// older picture becomes a short note so the model still knows it was shown one.
+function assistTurnsForAI(msgs, maxImages = ASSIST_IMAGE_HISTORY) {
+  const turns = (Array.isArray(msgs) ? msgs : []).filter(m => m && (m.role === 'user' || m.role === 'assistant'));
+  let budget = maxImages;
+  const keep = new Array(turns.length).fill(0);
+  for (let i = turns.length - 1; i >= 0; i--) {
+    const n = turns[i].role === 'user' ? assistImageList(turns[i].images).length : 0;
+    keep[i] = Math.min(n, budget);
+    budget -= keep[i];
+  }
+  return turns.map((m, i) => {
+    const imgs = m.role === 'user' ? assistImageList(m.images) : [];
+    if (!imgs.length) return { role: m.role, content: m.content };
+    const sent = imgs.slice(imgs.length - keep[i]);
+    const gone = imgs.length - sent.length;
+    const text = gone ? `${m.content || ''}\n[${gone} earlier image${gone === 1 ? '' : 's'} not resent]`.trim() : m.content;
+    return { role: m.role, content: assistUserContent(text, sent) };
+  });
+}
+/* ASSIST-IMAGES-END */
+
 /* AUDIT-START */
 // F2 — the two checks the app never had: a card that contradicts itself, and a
 // voice that drifts in play. Both are pure prompt builders plus a normalizer,
@@ -5115,6 +5179,7 @@ Object.assign(window, {
   avatarCropZoom, avatarCropClamp, avatarCropCentered, AVATAR_CROP_MIN_ZOOM, AVATAR_CROP_MAX_ZOOM,
   fieldGenFields, fieldGenSpec, fieldGenIsImprove, fieldGenContext, fieldGenPrompt, fieldGenClean, fieldGenApply,
   CHAT_WINDOW_SIZE, CHAT_WINDOW_STEP, CHAT_WINDOW_LEAD, chatWindowStart, chatWindowGrow, chatWindowReveal,
+  ASSIST_IMAGE_LIMIT, ASSIST_IMAGE_HISTORY, assistImageList, assistImagesAdd, assistImageBlock, assistUserContent, assistTurnsForAI,
   assistFeedbackAdd, assistFeedbackBlock, AUDIT_FIELDS, auditCardPrompt, normalizeAuditFindings,
   auditDriftPrompt, normalizeDriftFindings, DISTILL_FIELDS, distillChatPrompt, normalizeDistilledFields,
   FRAGMENT_TONES, fragmentToneHint, fragmentPrompt, fragmentSplice,
