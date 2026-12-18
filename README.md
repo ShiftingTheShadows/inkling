@@ -62,6 +62,9 @@ without any hosting. Your data lives in the app's own profile (`~/.config/Inklin
 
 **Download:** grab the AppImage or `.deb` from the Releases page (built by the
 *Linux desktop build* workflow — push a `v*` tag, or run it by hand from the Actions tab).
+The AppImage updates itself: it checks the Releases page on launch and every six
+hours, downloads the new image, and offers *Restart & Install*. *Help → Check for
+Updates…* runs a check on demand. `.deb` and `.tar.gz` installs update by hand.
 
 ```
 chmod +x Inkling-*.AppImage && ./Inkling-*.AppImage     # AppImage

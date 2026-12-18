@@ -710,6 +710,7 @@ const CHANGELOG = [
     date: 'Dec 17, 2026',
     items: [
       'New: UncensoredLabs is a built-in provider. Pick it under PROVIDER in Settings → API CONFIGURATION, paste a key from uncensoredlabs.dev/dashboard/keys, and pick an abliterated model. LOAD LIVE MODEL LIST pulls its current catalogue with context size and price, and the key stays on this device like the others.',
+      'New: the AppImage updates itself. It checks the GitHub releases on launch and every six hours, downloads the new AppImage, checks it and offers RESTART & INSTALL. Help → CHECK FOR UPDATES… in the desktop menu runs a check on demand; .deb and .tar.gz installs get the Releases link instead. Settings → About shows the desktop version and update status, and the desktop app now remembers its window size and position.',
     ],
   },
   {

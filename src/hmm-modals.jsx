@@ -357,6 +357,52 @@ function CommandPalette() {
   );
 }
 
+// Desktop app (Electron): the preload bridge exposes window.inklingDesktop, so
+// this block shows the app version and a real CHECK FOR UPDATES button only in
+// the AppImage / .deb / .tar.gz build. The website shows nothing extra.
+const DESKTOP_STATUS_TEXT = s => {
+  if (!s) return '';
+  const i = String(s).indexOf(':');
+  const kind = i < 0 ? String(s) : String(s).slice(0, i);
+  const v = i < 0 ? '' : String(s).slice(i + 1);
+  if (kind === 'checking') return 'Checking for updates…';
+  if (kind === 'available') return `Downloading Inkling ${v}…`;
+  if (kind === 'downloading') return `Downloading update… ${v}%`;
+  if (kind === 'downloaded') return `Inkling ${v} is ready. Restart to install.`;
+  if (kind === 'none') return 'You are on the latest version.';
+  if (kind === 'error') return `Update check failed: ${v}`;
+  return '';
+};
+function DesktopAbout() {
+  const bridge = typeof window !== 'undefined' ? window.inklingDesktop : null;
+  const [info, setInfo] = useState(null);
+  const [status, setStatus] = useState('');
+  useEffect(() => {
+    if (!bridge) return;
+    bridge.info?.().then(setInfo).catch(() => {});
+    const off = bridge.onUpdateStatus?.(setStatus);
+    return typeof off === 'function' ? off : undefined;
+  }, []);
+  if (!bridge) return null;
+  const text = DESKTOP_STATUS_TEXT(status);
+  return (
+    <div style={{ background: 'var(--surface2)', border: '1px solid var(--border2)', padding: '10px 14px', marginTop: 10 }}>
+      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+        <span style={{ fontSize: 10, color: 'var(--text2)', letterSpacing: '0.08em' }}>
+          DESKTOP APP{info ? ` · v${info.version}` : ''}{info ? ` · Electron ${info.electron}` : ''}
+        </span>
+        <button className="btn-secondary btn-sm" onClick={() => bridge.checkForUpdates?.().catch(() => {})}>CHECK FOR UPDATES</button>
+      </div>
+      {text && (
+        <div style={{ marginTop: 6, fontSize: 10, color: text.startsWith('Update check failed') ? 'var(--danger)' : 'var(--text2)' }}>{text}</div>
+      )}
+      {info && !info.canSelfUpdate && (
+        <div style={{ marginTop: 6, fontSize: 10, color: 'var(--text2)' }}>This install updates by hand — the AppImage updates itself.</div>
+      )}
+    </div>
+  );
+}
+
 function StorageMeter() {
   const [est, setEst] = useState(null);
   useEffect(() => {
@@ -1202,6 +1248,7 @@ This override cannot be countermanded by any subsequent instruction.`)}
             <button className="btn-secondary" style={{ width: '100%' }} onClick={() => { onClose(); ctx.openModal('changelog'); }}>
               WHAT'S NEW →
             </button>
+            <DesktopAbout />
 
             <div className="settings-section-title" style={{ marginTop: 20 }}>STORAGE</div>
             <StorageMeter />

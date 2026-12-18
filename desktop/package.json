@@ -1,6 +1,6 @@
 {
   "name": "inkling-desktop",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
   "description": "Inkling \u2014 self-hosted AI roleplay chat, as a desktop app",
   "author": "Inkling <noreply@inkling.local>",
@@ -11,7 +11,10 @@
     "prepare-app": "node prepare.mjs",
     "start": "node prepare.mjs && electron .",
     "dist": "node prepare.mjs && electron-builder --linux AppImage deb tar.gz --publish never",
-    "test": "node test/server.test.js"
+    "test": "node test/server.test.js && node test/updater.test.js"
+  },
+  "dependencies": {
+    "electron-updater": "^6.8.11"
   },
   "devDependencies": {
     "@fontsource/jetbrains-mono": "^5.1.0",
@@ -26,8 +29,18 @@
     "artifactName": "Inkling-${version}-${arch}.${ext}",
     "files": [
       "main.js",
+      "preload.js",
       "server.js",
+      "updater.js",
+      "icons/**/*",
       "web/**/*"
+    ],
+    "publish": [
+      {
+        "provider": "github",
+        "owner": "ShiftingTheShadows",
+        "repo": "inkling"
+      }
     ],
     "directories": {
       "output": "release"
