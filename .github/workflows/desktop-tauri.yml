@@ -1,10 +1,21 @@
 name: Tauri desktop build
 
-# Experimental Rust/Tauri build, alongside the Electron one. Run it by hand from
-# the Actions tab; it uploads .deb and .AppImage as artifacts and does not touch
-# releases. Arch users should build natively with packaging/arch/PKGBUILD.
+# Rust/Tauri build, alongside the Electron one. Run it by hand to get .deb and
+# .AppImage artifacts, or push a tag like v0.3.0 to also attach them (plus the
+# latest.json the AppImage's self-updater reads) to the GitHub Release.
+#
+# One-time setup — the updater signs every release:
+#   npx @tauri-apps/cli signer generate -w ~/.tauri/inkling.key --ci -p ""
+#   gh secret set TAURI_SIGNING_PRIVATE_KEY < ~/.tauri/inkling.key
+#   paste ~/.tauri/inkling.key.pub into "pubkey" in src-tauri/tauri.conf.json
+# Arch users should build natively with packaging/arch/PKGBUILD instead.
 on:
   workflow_dispatch:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: write   # needed to attach files to a release
 
 jobs:
   build:
@@ -19,6 +30,8 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: src-tauri
+      - name: Versions agree and the updater key is set
+        run: node scripts/release-tools.mjs check "${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || '' }}"
       - name: System libraries
         run: |
           sudo apt-get update
@@ -33,12 +46,31 @@ jobs:
       - name: Rust tests
         working-directory: src-tauri
         run: cargo test --locked
-      - name: Package
+      - name: Package and sign
         working-directory: src-tauri
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         run: npx --yes @tauri-apps/cli@2 build --bundles deb,appimage
+      - name: Write latest.json for the updater
+        run: |
+          dir=src-tauri/target/release/bundle/appimage
+          app=$(basename "$dir"/*.AppImage)
+          node scripts/release-tools.mjs latest "${{ github.ref_name }}" "$app" "$dir/$app.sig" latest.json
+        if: startsWith(github.ref, 'refs/tags/v')
       - uses: actions/upload-artifact@v4
         with:
           name: inkling-tauri-linux
           path: |
             src-tauri/target/release/bundle/deb/*.deb
             src-tauri/target/release/bundle/appimage/*.AppImage
+            src-tauri/target/release/bundle/appimage/*.sig
+            latest.json
+      - name: Attach to release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            src-tauri/target/release/bundle/deb/*.deb
+            src-tauri/target/release/bundle/appimage/*.AppImage
+            latest.json

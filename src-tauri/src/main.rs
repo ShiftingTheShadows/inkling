@@ -8,6 +8,7 @@ mod bridge;
 mod imgupload;
 mod search;
 mod server;
+mod updater;
 mod util;
 
 use std::io::Write;
@@ -44,6 +45,7 @@ fn main() {
         }))
         .plugin(tauri_plugin_window_state::Builder::default().build())
         .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .setup(|app| {
             let handle = app.handle().clone();
             let log_path = app.path().app_log_dir().unwrap_or_else(|_| std::env::temp_dir()).join("inkling.log");
@@ -54,6 +56,7 @@ fn main() {
                 .map_err(|e| format!("Inkling could not start: {e}"))?;
             log_line(&log_path, &format!("starting, origin {} version {}", state.origin, state.version));
 
+            updater::start_background(state.clone());
             let mut script = bridge::init_script(&state.origin, &token);
             if started.fell_back {
                 // Saved characters live under the usual port's origin, so say so.

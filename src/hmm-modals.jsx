@@ -370,7 +370,7 @@ const DESKTOP_STATUS_TEXT = s => {
   if (kind === 'checking') return 'Checking for updates…';
   if (kind === 'available') return `Downloading Inkling ${v}…`;
   if (kind === 'downloading') return `Downloading update… ${v}%`;
-  if (kind === 'downloaded') return `Inkling ${v} is ready. Restart to install.`;
+  if (kind === 'downloaded') return `Inkling ${v} is downloaded. Restart to install it.`;
   if (kind === 'none') return 'You are on the latest version.';
   if (kind === 'update') return `Inkling ${v} is available — the download page is open in your browser.`;
   if (kind === 'error') return `Update check failed: ${v}`;
@@ -382,7 +382,7 @@ function DesktopAbout() {
   const [status, setStatus] = useState('');
   useEffect(() => {
     if (!bridge) return;
-    bridge.info?.().then(setInfo).catch(() => {});
+    bridge.info?.().then(i => { setInfo(i); if (i && i.updateStatus) setStatus(i.updateStatus); }).catch(() => {});
     const off = bridge.onUpdateStatus?.(setStatus);
     return typeof off === 'function' ? off : undefined;
   }, []);
@@ -394,13 +394,22 @@ function DesktopAbout() {
         <span style={{ fontSize: 10, color: 'var(--text2)', letterSpacing: '0.08em' }}>
           DESKTOP APP{info ? ` · v${info.version}` : ''}{info ? ` · ${info.runtime || `Electron ${info.electron}`}` : ''}
         </span>
-        <button className="btn-secondary btn-sm" onClick={() => bridge.checkForUpdates?.().catch(() => {})}>CHECK FOR UPDATES</button>
+        <div style={{ display: 'flex', gap: 6 }}>
+          {String(status).startsWith('downloaded:') && bridge.restart && (
+            <button className="btn-primary btn-sm" onClick={() => bridge.restart().catch(() => {})}>RESTART &amp; INSTALL</button>
+          )}
+          <button className="btn-secondary btn-sm" onClick={() => bridge.checkForUpdates?.().catch(() => {})}>CHECK FOR UPDATES</button>
+        </div>
       </div>
       {text && (
         <div style={{ marginTop: 6, fontSize: 10, color: text.startsWith('Update check failed') ? 'var(--danger)' : 'var(--text2)' }}>{text}</div>
       )}
       {info && !info.canSelfUpdate && (
-        <div style={{ marginTop: 6, fontSize: 10, color: 'var(--text2)' }}>This install updates by hand — the AppImage updates itself.</div>
+        <div style={{ marginTop: 6, fontSize: 10, color: 'var(--text2)' }}>
+          {info.runtime
+            ? 'This install updates by hand — CHECK FOR UPDATES opens the Releases page when a newer version exists. Only the AppImage updates itself; on Arch, rebuild with makepkg.'
+            : 'This install updates by hand — the AppImage updates itself.'}
+        </div>
       )}
     </div>
   );

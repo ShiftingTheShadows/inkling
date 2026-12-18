@@ -20,6 +20,8 @@ pub struct AppState {
     pub origin: String,
     pub version: String,
     pub log_path: PathBuf,
+    /// Update progress, shared with the page (see updater.rs).
+    pub update: Arc<std::sync::Mutex<String>>,
 }
 
 pub struct Started {
@@ -42,6 +44,7 @@ pub async fn start(app: AppHandle, preferred: u16, token: String, log_path: Path
     let state = AppState {
         version: app.package_info().version.to_string(),
         app, token: token.into(), port, origin: format!("http://127.0.0.1:{port}"), log_path,
+        update: Arc::new(std::sync::Mutex::new(String::new())),
     };
     let router = Router::new()
         .fallback(route)
