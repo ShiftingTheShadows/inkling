@@ -4254,6 +4254,18 @@ function SyncModal({ onClose }) {
 
   const setS = (type, msg) => setStatus({ type, msg });
 
+  // Railway only: which keys ride in the plain backup. A gist never carries
+  // keys, so none of this appears on that tab.
+  const [syncKeys, setSyncKeys] = useState(() => S.settings().syncKeys !== false);
+  const [syncProviderKeys, setSyncProviderKeys] = useState(() => !!S.settings().syncProviderKeys);
+  const [keyCount, setKeyCount] = useState(() => GistSync.keysSummary());
+  const saveKeyToggle = (field, v) => {
+    S.saveSettings({ ...S.settings(), [field]: v });
+    if (field === 'syncKeys') setSyncKeys(v); else setSyncProviderKeys(v);
+    setKeyCount(GistSync.keysSummary());
+  };
+  const keysNote = n => (n ? ` · ${n} key${n === 1 ? '' : 's'} filled in` : '');
+
   const saveToken = (t) => { setToken(t); localStorage.setItem('hmm_gh_token', t); };
   const saveGist  = (g) => { setGistId(g); localStorage.setItem('hmm_gh_gist', g); };
 
@@ -4289,15 +4301,15 @@ function SyncModal({ onClose }) {
       const stats = await GistSync.restorePayload(data, { mode: restoreMode });
       setRestorePrompt(null);
       if (restoreMode === 'replace') {
-        setS('success', `Replaced local data with the ${source} backup — reloading…`);
+        setS('success', `Replaced local data with the ${source} backup${keysNote(stats && stats.keys)} — reloading…`);
         ctx.addToast('Data replaced — reloading...', 'success');
         setTimeout(() => window.location.reload(), 1400);
-      } else if (stats && stats.changed > 0) {
-        setS('success', `Merged ${stats.changed} change${stats.changed === 1 ? '' : 's'} from the ${source} backup — reloading…`);
+      } else if (stats && (stats.changed > 0 || stats.keys > 0)) {
+        setS('success', `Merged ${stats.changed || 0} change${stats.changed === 1 ? '' : 's'} from the ${source} backup${keysNote(stats.keys)} — reloading…`);
         ctx.addToast('Backup merged — reloading...', 'success');
         setTimeout(() => window.location.reload(), 1400);
       } else {
-        setS('info', 'Already up to date — nothing to merge.');
+        setS('info', 'Already up to date — nothing to merge.' + keysNote(stats && stats.keys));
       }
     } catch (e) { setS('error', e.message); }
   };
@@ -4479,8 +4491,24 @@ function SyncModal({ onClose }) {
             Syncs to your own small sync server on Railway (see <code>server/</code> in the repo) backed by Postgres, instead of a GitHub gist.
             Same data, same token on every device.<br/>
             <span style={{ color: 'var(--accent2)' }}>
-              The backup is plain JSON, so anything that can reach the server with your token can read it. API keys and your jailbreak prompt stay on this device.
+              The backup is plain JSON, so anything that can reach the server with your token can read it. Your jailbreak prompt stays on this device.
             </span>
+          </div>
+
+          <div style={{ marginTop: 12, border: '1px solid var(--border2)', background: 'var(--surface2)', padding: '12px 16px' }}>
+            <div style={{ fontSize: 10, fontWeight: 700, letterSpacing: '0.14em', color: 'var(--text3)', marginBottom: 8 }}>SYNC API KEYS</div>
+            <label style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 11, color: 'var(--text2)', cursor: 'pointer' }}>
+              <input type="checkbox" checked={syncKeys} onChange={e => saveKeyToggle('syncKeys', e.target.checked)} style={{ width: 14, height: 14, accentColor: 'var(--accent)' }} />
+              Search and image-host keys (Tavily, Brave, imgbb / freeimage)
+            </label>
+            <label style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 11, color: 'var(--text2)', cursor: 'pointer', marginTop: 6 }}>
+              <input type="checkbox" checked={syncProviderKeys} disabled={!syncKeys} onChange={e => saveKeyToggle('syncProviderKeys', e.target.checked)} style={{ width: 14, height: 14, accentColor: 'var(--accent)' }} />
+              Also provider keys (Anthropic, OpenRouter, local)
+            </label>
+            <div style={{ fontSize: 10, color: 'var(--text3)', lineHeight: 1.6, marginTop: 8 }}>
+              {syncKeys ? `${keyCount} key${keyCount === 1 ? '' : 's'} will go with your next push. ` : 'No keys leave this device. '}
+              Keys sit in plain text on your server, readable by anything holding your sync token, MCP agents included. A pull only fills keys this device has not set — it never overwrites one.
+            </div>
           </div>
 
           <div className="form-2col" style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 20 }}>

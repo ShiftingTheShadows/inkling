@@ -626,6 +626,10 @@ const S = {
       searchMaxResults: 5,
       tavilyKey: '',
       braveKey: '',
+      // Railway sync only: your own server may carry keys in its plain backup.
+      // Search and image-host keys by default; provider keys are opt-in.
+      syncKeys: true,
+      syncProviderKeys: false,
       uiStyle: 'modern', // 'modern' (new look) | 'legacy' (the original square interface)
       chatSegments: true, // modern chat: quoted speech and *actions* read apart from prose
       uiPolish: true, // legacy: subtle rounded corners + motion; false = the old square look
@@ -706,7 +710,8 @@ const CHANGELOG = [
     version: '2026-12-18',
     date: 'Dec 18, 2026',
     items: [
-      'Removed: sync encryption. Backups on gist and Railway are plain JSON again, so anything with your token — including an MCP agent — reads them with no passphrase. API keys never sync (a gist reports and revokes a readable key), so re-enter them on each device. A backup written by the old encrypted sync needs one pass through scripts/decrypt-backup.mjs.',
+      'New: Railway sync can carry your API keys. Search and image-host keys go with the plain backup by default (provider keys are opt-in), and a pull only fills keys this device has not set, so it never overwrites one. Toggle it under Settings → Sync → Railway. Gist backups still never carry keys.',
+      'Removed: sync encryption. Backups on gist and Railway are plain JSON again, so anything with your token — including an MCP agent — reads them with no passphrase. On gist, API keys never sync (GitHub reports and revokes a readable key). A backup written by the old encrypted sync needs one pass through scripts/decrypt-backup.mjs.',
       'New: the character AI assist takes pictures. Quick Generate accepts up to four reference images at once (pick several, drop or paste them), and Chat it out has a 📎 button, drag-and-drop and paste for attaching images to a message, so the assistant can see what you are describing.',
     ],
   },
@@ -2847,6 +2852,52 @@ function stripSyncedSecrets(settings) {
   return s;
 }
 
+// Railway sync is your own server, so it may carry keys in the plain backup
+// (a gist never does: GitHub revokes what it finds). `collectSyncedKeys` is
+// what a push adds; `applySyncedKeys` only ever fills a key this device has not
+// set, so a stale backup can never overwrite a key you changed here.
+function collectSyncedKeys(settings, { includeProviderKeys = false } = {}) {
+  const s = settings || {};
+  const out = {};
+  const put = (o, k, v) => { if (typeof v === 'string' && v.trim()) o[k] = v; };
+  ['tavilyKey', 'braveKey', 'imageHostApiKey'].forEach(k => put(out, k, s[k]));
+  if (includeProviderKeys) {
+    ['apiKey', 'localApiKey'].forEach(k => put(out, k, s[k]));
+    const providers = {};
+    Object.entries(s.providers || {}).forEach(([id, p]) => put(providers, id, p && p.key));
+    if (Object.keys(providers).length) out.providers = providers;
+  }
+  return out;
+}
+
+function countSyncedKeys(keys) {
+  const k = keys || {};
+  let n = ['tavilyKey', 'braveKey', 'imageHostApiKey', 'apiKey', 'localApiKey'].filter(f => typeof k[f] === 'string' && k[f].trim()).length;
+  if (k.providers && typeof k.providers === 'object') n += Object.values(k.providers).filter(v => typeof v === 'string' && v.trim()).length;
+  return n;
+}
+
+function applySyncedKeys(settings, keys, { search = true, providerKeys = false } = {}) {
+  const next = { ...(settings || {}) };
+  const k = keys && typeof keys === 'object' ? keys : {};
+  let applied = 0;
+  const blank = v => !String(v == null ? '' : v).trim();
+  const fill = f => { if (typeof k[f] === 'string' && k[f].trim() && blank(next[f])) { next[f] = k[f]; applied++; } };
+  if (search) ['tavilyKey', 'braveKey', 'imageHostApiKey'].forEach(fill);
+  if (providerKeys) {
+    ['apiKey', 'localApiKey'].forEach(fill);
+    if (k.providers && typeof k.providers === 'object') {
+      const providers = { ...(next.providers || {}) };
+      Object.entries(k.providers).forEach(([id, key]) => {
+        const cur = providers[id] || {};
+        if (typeof key === 'string' && key.trim() && blank(cur.key)) { providers[id] = { ...cur, key }; applied++; }
+      });
+      next.providers = providers;
+    }
+  }
+  return { settings: next, applied };
+}
+
 // Backups written by the old encrypted sync are an envelope, not a payload.
 // This version cannot open one, so say so (and how to recover) instead of
 // trying to restore it as data.
@@ -2948,6 +2999,20 @@ const GistSync = {
     await __loadAllChats();
     return this.buildPayload();
   },
+  // Fills this device's blank keys from a Railway backup's key block, honouring
+  // this device's own toggles. Returns how many keys landed.
+  applyKeys(data) {
+    if (!data || !data.keys) return 0;
+    const cur = S.settings();
+    const { settings, applied } = applySyncedKeys(cur, data.keys, { search: cur.syncKeys !== false, providerKeys: !!cur.syncProviderKeys });
+    if (applied) S.saveSettings(settings);
+    return applied;
+  },
+  // What the next Railway push would carry, for the sync UI.
+  keysSummary() {
+    const cur = S.settings();
+    return countSyncedKeys(cur.syncKeys === false ? {} : collectSyncedKeys(cur, { includeProviderKeys: !!cur.syncProviderKeys }));
+  },
   buildPayload() {
     // F42: a payload built while chat bodies are still lazy would ship empty
     // chats and overwrite the real history on the next pull. Fail loudly
@@ -3030,12 +3095,15 @@ const GistSync = {
   async restorePayload(data, { mode = 'merge', policy = 'sync' } = {}) {
     if (mode === 'replace') {
       this.writePayload(data);
-      return {};
+      return { keys: this.applyKeys(data) };
     }
     await __loadAllChats();
     const preset = policy === 'import' ? MERGE_POLICIES.import : MERGE_POLICIES.sync;
     const { merged, stats } = mergePayloads(this.buildPayload(), data, { ...preset, localHasSettings: __get('hmm_settings', null) != null });
     this.writePayload(merged);
+    // After the settings write, not before: the merge can replace this device's
+    // settings wholesale, and a filled-in key must not be undone by it.
+    stats.keys = this.applyKeys(data);
     return stats;
   },
   async push(token, gistId) {
@@ -3135,7 +3203,13 @@ const RailwaySync = {
   },
 
   async push(baseUrl, token, expectedRevision = null) {
-    return this.send(baseUrl, token, await GistSync.fullPayload(), expectedRevision);
+    const payload = await GistSync.fullPayload();
+    const cur = S.settings();
+    if (cur.syncKeys !== false) {
+      const keys = collectSyncedKeys(cur, { includeProviderKeys: !!cur.syncProviderKeys });
+      if (countSyncedKeys(keys)) payload.keys = keys;
+    }
+    return this.send(baseUrl, token, payload, expectedRevision);
   },
 
   async pull(baseUrl, token) {

@@ -4,7 +4,7 @@
 // for a token that simply could not read it back).
 import { loadSlice, makeRunner } from './harness.js';
 
-const { stripSyncedSecrets, legacyEncryptedBackupError } = loadSlice('/* SYNC-SECRETS-START */', '/* SYNC-SECRETS-END */');
+const { stripSyncedSecrets, legacyEncryptedBackupError, collectSyncedKeys, countSyncedKeys, applySyncedKeys } = loadSlice('/* SYNC-SECRETS-START */', '/* SYNC-SECRETS-END */');
 const { githubSyncErrorMessage, githubErrorDetail, gistFileOf } = loadSlice('/* GIST-API-START */', '/* GIST-API-END */');
 const { eq, ok, done } = makeRunner();
 
@@ -40,6 +40,31 @@ const settings = {
 
   const plain = JSON.stringify({ settings: stripSyncedSecrets({ ...settings, apiKey: '' }) });
   ok('and a payload is still readable JSON', plain.includes('"theme":"terminal"'));
+}
+
+// ── Railway key sync: collect, count, and fill-blank-only apply ──
+{
+  const basic = collectSyncedKeys(settings);
+  eq('by default only search and image-host keys are collected', basic, { tavilyKey: 'tvly-abc123', imageHostApiKey: 'imgbb-key-456' });
+  eq('blank keys are left out', 'braveKey' in basic, false);
+  eq('the count matches', countSyncedKeys(basic), 2);
+  const all = collectSyncedKeys(settings, { includeProviderKeys: true });
+  eq('opting in adds provider keys', [all.apiKey, all.localApiKey, all.providers], ['sk-ant-secret', 'local-secret', { openrouter: 'or-secret' }]);
+  eq('the jailbreak prompt is never collected', 'globalPrompt' in all, false);
+  eq('the opt-in count', countSyncedKeys(all), 5);
+
+  const local = { theme: 'legacy', tavilyKey: '', braveKey: 'brave-mine', providers: { local: { key: 'keep', model: 'm' } } };
+  const r = applySyncedKeys(local, { tavilyKey: 'tvly-remote', braveKey: 'brave-remote', imageHostApiKey: 'img', apiKey: 'sk', providers: { openrouter: 'or', local: 'remote-local' } });
+  eq('a blank local key is filled', r.settings.tavilyKey, 'tvly-remote');
+  eq('a key set here is never overwritten', r.settings.braveKey, 'brave-mine');
+  eq('provider keys stay out unless asked', [r.settings.apiKey, r.settings.providers.openrouter], [undefined, undefined]);
+  eq('two keys filled', r.applied, 2);
+  const p = applySyncedKeys(local, { apiKey: 'sk', providers: { openrouter: 'or', local: 'remote-local' } }, { search: false, providerKeys: true });
+  eq('provider keys fill when asked', [p.settings.apiKey, p.settings.providers.openrouter.key], ['sk', 'or']);
+  eq('a provider profile keeps its own key', p.settings.providers.local, { key: 'keep', model: 'm' });
+  eq('unrelated settings survive', p.settings.theme, 'legacy');
+  eq('junk changes nothing', applySyncedKeys(local, null).applied, 0);
+  eq('the input is not mutated', local.tavilyKey, '');
 }
 
 // ── a leftover encrypted backup is recognised, not restored ──

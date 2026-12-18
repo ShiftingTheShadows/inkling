@@ -269,8 +269,8 @@ function App() {
           // data.exportedAt: that's the *other* device's client clock, which
           // would make this device think its own pull is instantly stale again.
           localStorage.setItem('hmm_railway_last_sync', remoteUpdatedAt);
-          if (stats && stats.changed > 0) {
-            addToast(`Synced ${stats.changed} change${stats.changed === 1 ? '' : 's'} from another device, reloading...`, 'success');
+          if (stats && (stats.changed > 0 || stats.keys > 0)) {
+            addToast(`Synced ${stats.changed || 0} change${stats.changed === 1 ? '' : 's'}${stats.keys ? ` and ${stats.keys} key${stats.keys === 1 ? '' : 's'}` : ''} from another device, reloading...`, 'success');
             setTimeout(() => window.location.reload(), 1400);
           }
         }
