@@ -4374,7 +4374,7 @@ function SyncModal({ onClose }) {
     if (!ok) return;
     ['hmm_railway_url', 'hmm_railway_token', 'hmm_railway_autosync', 'hmm_gh_token', 'hmm_gh_gist', 'hmm_sync_provider']
       .forEach(k => localStorage.removeItem(k));
-    ['hmm_sync_revision', 'hmm_railway_last_sync'].forEach(k => localStorage.removeItem(k));
+    ['hmm_sync_revision', 'hmm_railway_last_sync', 'hmm_railway_keys_seen'].forEach(k => localStorage.removeItem(k));
     setRailwayUrl(''); setRailwayToken(''); setRailwayAutoSync(false);
     setToken(''); setGistId(''); setProvider('gist');
     notifyRailwayConfigChanged();

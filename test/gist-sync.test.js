@@ -4,7 +4,7 @@
 // for a token that simply could not read it back).
 import { loadSlice, makeRunner } from './harness.js';
 
-const { stripSyncedSecrets, legacyEncryptedBackupError, collectSyncedKeys, countSyncedKeys, applySyncedKeys } = loadSlice('/* SYNC-SECRETS-START */', '/* SYNC-SECRETS-END */');
+const { stripSyncedSecrets, legacyEncryptedBackupError, collectSyncedKeys, countSyncedKeys, applySyncedKeys, mergeKeyBlocks } = loadSlice('/* SYNC-SECRETS-START */', '/* SYNC-SECRETS-END */');
 const { githubSyncErrorMessage, githubErrorDetail, gistFileOf } = loadSlice('/* GIST-API-START */', '/* GIST-API-END */');
 const { eq, ok, done } = makeRunner();
 
@@ -65,6 +65,19 @@ const settings = {
   eq('unrelated settings survive', p.settings.theme, 'legacy');
   eq('junk changes nothing', applySyncedKeys(local, null).applied, 0);
   eq('the input is not mutated', local.tavilyKey, '');
+}
+
+// ── a push never erases keys the server already holds ─────────
+{
+  const server = { tavilyKey: 'tv', imageHostApiKey: 'img', apiKey: 'sk', providers: { openrouter: 'or', custom: 'cu' } };
+  eq('a device with no keys keeps the server block', mergeKeyBlocks(server, {}), server);
+  eq('a device with no keys and no cache sends nothing', mergeKeyBlocks({}, {}), {});
+  const m = mergeKeyBlocks(server, { tavilyKey: 'tv-new', providers: { openrouter: 'or-new' } });
+  eq('a key changed here wins', [m.tavilyKey, m.providers.openrouter], ['tv-new', 'or-new']);
+  eq('untouched server keys survive', [m.imageHostApiKey, m.apiKey, m.providers.custom], ['img', 'sk', 'cu']);
+  eq('blanks are dropped, not sent', mergeKeyBlocks({ tavilyKey: ' ' }, { braveKey: '' }), {});
+  eq('inputs are not mutated', server.providers, { openrouter: 'or', custom: 'cu' });
+  eq('junk is tolerated', mergeKeyBlocks(null, 'x'), {});
 }
 
 // ── a leftover encrypted backup is recognised, not restored ──

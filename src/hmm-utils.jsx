@@ -710,6 +710,7 @@ const CHANGELOG = [
     version: '2026-12-18',
     date: 'Dec 18, 2026',
     items: [
+      'Fixed: a device with no keys (or with key sync switched off) no longer erases the keys on your sync server when it pushes. A push replaces the whole backup, so it now carries the server\'s key block through and only adds this device\'s own keys on top. Provider keys also sync by default now.',
       'New: Railway sync can carry your API keys. Search and image-host keys go with the plain backup by default (provider keys are opt-in), and a pull only fills keys this device has not set, so it never overwrites one. Toggle it under Settings → Sync → Railway. Gist backups still never carry keys.',
       'Removed: sync encryption. Backups on gist and Railway are plain JSON again, so anything with your token — including an MCP agent — reads them with no passphrase. On gist, API keys never sync (GitHub reports and revokes a readable key). A backup written by the old encrypted sync needs one pass through scripts/decrypt-backup.mjs.',
       'New: the character AI assist takes pictures. Quick Generate accepts up to four reference images at once (pick several, drop or paste them), and Chat it out has a 📎 button, drag-and-drop and paste for attaching images to a message, so the assistant can see what you are describing.',
@@ -2870,6 +2871,23 @@ function collectSyncedKeys(settings, { includeProviderKeys = false } = {}) {
   return out;
 }
 
+// A push replaces the whole backup, so a device holding no keys used to erase
+// the ones on the server just by pushing. Instead the block that goes up is the
+// last one this device saw from the server with this device's own keys laid on
+// top (local wins, so a key changed here still propagates). Never empties.
+function mergeKeyBlocks(remote, local) {
+  const r = remote && typeof remote === 'object' ? remote : {};
+  const l = local && typeof local === 'object' ? local : {};
+  const out = { ...r, ...l };
+  if (r.providers || l.providers) out.providers = { ...(r.providers || {}), ...(l.providers || {}) };
+  Object.keys(out).forEach(k => {
+    const v = out[k];
+    if (v == null || (typeof v === 'string' && !v.trim())) delete out[k];
+  });
+  if (out.providers && !Object.keys(out.providers).length) delete out.providers;
+  return out;
+}
+
 function countSyncedKeys(keys) {
   const k = keys || {};
   let n = ['tavilyKey', 'braveKey', 'imageHostApiKey', 'apiKey', 'localApiKey'].filter(f => typeof k[f] === 'string' && k[f].trim()).length;
@@ -2896,6 +2914,11 @@ function applySyncedKeys(settings, keys, { search = true, providerKeys = false }
     }
   }
   return { settings: next, applied };
+}
+
+const SYNC_KEYS_SEEN = 'hmm_railway_keys_seen';
+function seenKeys() {
+  try { return JSON.parse(localStorage.getItem(SYNC_KEYS_SEEN) || 'null') || {}; } catch { return {}; }
 }
 
 // Backups written by the old encrypted sync are an envelope, not a payload.
@@ -3003,6 +3026,8 @@ const GistSync = {
   // this device's own toggles. Returns how many keys landed.
   applyKeys(data) {
     if (!data || !data.keys) return 0;
+    // Remember what the server carries, so this device's next push keeps it.
+    try { localStorage.setItem(SYNC_KEYS_SEEN, JSON.stringify(data.keys)); } catch { /* storage full: the guard in push() fetches instead */ }
     const cur = S.settings();
     const { settings, applied } = applySyncedKeys(cur, data.keys, { search: cur.syncKeys !== false, providerKeys: !!cur.syncProviderKeys });
     if (applied) S.saveSettings(settings);
@@ -3011,7 +3036,8 @@ const GistSync = {
   // What the next Railway push would carry, for the sync UI.
   keysSummary() {
     const cur = S.settings();
-    return countSyncedKeys(cur.syncKeys === false ? {} : collectSyncedKeys(cur, { includeProviderKeys: !!cur.syncProviderKeys }));
+    if (cur.syncKeys === false) return 0;
+    return countSyncedKeys(mergeKeyBlocks(seenKeys(), collectSyncedKeys(cur, { includeProviderKeys: !!cur.syncProviderKeys })));
   },
   buildPayload() {
     // F42: a payload built while chat bodies are still lazy would ship empty
@@ -3210,11 +3236,21 @@ const RailwaySync = {
   async push(baseUrl, token, expectedRevision = null) {
     const payload = await GistSync.fullPayload();
     const cur = S.settings();
-    if (cur.syncKeys !== false) {
-      const keys = collectSyncedKeys(cur, { includeProviderKeys: !!cur.syncProviderKeys });
-      if (countSyncedKeys(keys)) payload.keys = keys;
+    // Switching key sync off means "this device adds none", never "erase the
+    // ones on the server": a push replaces the whole backup, so the block it
+    // already holds is carried through either way.
+    const local = cur.syncKeys === false ? {} : collectSyncedKeys(cur, { includeProviderKeys: !!cur.syncProviderKeys });
+    let seen = seenKeys();
+    // A device that has never read the server's keys and holds none of its own
+    // cannot know what a push would erase: look first.
+    if (!countSyncedKeys(seen) && !countSyncedKeys(local)) {
+      try { seen = (await this.pull(baseUrl, token)).data.keys || {}; } catch { /* no backup yet, or unreadable: nothing to preserve */ }
     }
-    return this.send(baseUrl, token, payload, expectedRevision);
+    const keys = mergeKeyBlocks(seen, local);
+    if (countSyncedKeys(keys)) payload.keys = keys;
+    const sent = await this.send(baseUrl, token, payload, expectedRevision);
+    try { if (payload.keys) localStorage.setItem(SYNC_KEYS_SEEN, JSON.stringify(payload.keys)); } catch { /* ignore */ }
+    return sent;
   },
 
   async pull(baseUrl, token) {
