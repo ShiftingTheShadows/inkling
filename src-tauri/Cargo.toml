@@ -1,6 +1,6 @@
 [package]
 name = "inkling"
-version = "0.2.0"
+version = "0.2.1"
 description = "Inkling — self-hosted AI roleplay chat, as a desktop app (Tauri)"
 authors = ["Inkling"]
 license = "MIT"
