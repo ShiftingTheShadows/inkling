@@ -1,0 +1,49 @@
+# Maintainer: Inkling
+# Native Arch package for the Tauri build. It links the system webkit2gtk-4.1
+# instead of bundling one, which is what makes it behave on rolling Mesa/GTK.
+# Build from a checkout of the repo:   cd packaging/arch && makepkg -si
+pkgname=inkling
+pkgver=0.2.0
+pkgrel=1
+pkgdesc='Self-hosted AI roleplay chat client (Tauri desktop app)'
+arch=('x86_64')
+url='https://github.com/ShiftingTheShadows/inkling'
+license=('MIT')
+depends=('webkit2gtk-4.1' 'gtk3' 'openssl')
+makedepends=('rust' 'nodejs' 'npm' 'pkgconf')
+options=('!lto')
+
+# Build straight from the surrounding checkout so the package matches the code
+# you are looking at, tag or not.
+_root="$(realpath "$startdir/../..")"
+
+build() {
+  cd "$_root"
+  npm install --no-audit --no-fund
+  (cd desktop && ELECTRON_SKIP_BINARY_DOWNLOAD=1 npm install --no-audit --no-fund && node prepare.mjs)
+  cd src-tauri
+  export CARGO_TARGET_DIR="$srcdir/target"
+  cargo build --release --locked
+}
+
+check() {
+  cd "$_root/src-tauri"
+  export CARGO_TARGET_DIR="$srcdir/target"
+  cargo test --release --locked
+}
+
+package() {
+  install -Dm755 "$srcdir/target/release/inkling" "$pkgdir/usr/bin/inkling"
+  install -Dm644 "$_root/desktop/icons/512x512.png" "$pkgdir/usr/share/icons/hicolor/512x512/apps/inkling.png"
+  install -Dm644 "$_root/LICENSE" "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+  install -Dm644 /dev/stdin "$pkgdir/usr/share/applications/inkling.desktop" <<DESKTOP
+[Desktop Entry]
+Name=Inkling
+Comment=AI roleplay chat client
+Exec=inkling
+Icon=inkling
+Type=Application
+Categories=Utility;
+Terminal=false
+DESKTOP
+}

@@ -359,7 +359,7 @@ function CommandPalette() {
   );
 }
 
-// Desktop app (Electron): the preload bridge exposes window.inklingDesktop, so
+// Desktop app (Electron or Tauri): the bridge exposes window.inklingDesktop, so
 // this block shows the app version and a real CHECK FOR UPDATES button only in
 // the AppImage / .deb / .tar.gz build. The website shows nothing extra.
 const DESKTOP_STATUS_TEXT = s => {
@@ -372,6 +372,7 @@ const DESKTOP_STATUS_TEXT = s => {
   if (kind === 'downloading') return `Downloading update… ${v}%`;
   if (kind === 'downloaded') return `Inkling ${v} is ready. Restart to install.`;
   if (kind === 'none') return 'You are on the latest version.';
+  if (kind === 'update') return `Inkling ${v} is available — the download page is open in your browser.`;
   if (kind === 'error') return `Update check failed: ${v}`;
   return '';
 };
@@ -391,7 +392,7 @@ function DesktopAbout() {
     <div style={{ background: 'var(--surface2)', border: '1px solid var(--border2)', padding: '10px 14px', marginTop: 10 }}>
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
         <span style={{ fontSize: 10, color: 'var(--text2)', letterSpacing: '0.08em' }}>
-          DESKTOP APP{info ? ` · v${info.version}` : ''}{info ? ` · Electron ${info.electron}` : ''}
+          DESKTOP APP{info ? ` · v${info.version}` : ''}{info ? ` · ${info.runtime || `Electron ${info.electron}`}` : ''}
         </span>
         <button className="btn-secondary btn-sm" onClick={() => bridge.checkForUpdates?.().catch(() => {})}>CHECK FOR UPDATES</button>
       </div>

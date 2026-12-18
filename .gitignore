@@ -8,3 +8,6 @@ package-lock.json
 desktop/web
 desktop/release
 desktop/node_modules
+
+src-tauri/target
+src-tauri/gen
