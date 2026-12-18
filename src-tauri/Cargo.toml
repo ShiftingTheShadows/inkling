@@ -1,0 +1,33 @@
+[package]
+name = "inkling"
+version = "0.2.0"
+description = "Inkling — self-hosted AI roleplay chat, as a desktop app (Tauri)"
+authors = ["Inkling"]
+license = "MIT"
+repository = "https://github.com/ShiftingTheShadows/inkling"
+edition = "2021"
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = [] }
+tauri-plugin-single-instance = "2"
+tauri-plugin-window-state = "2"
+tauri-plugin-opener = "2"
+axum = { version = "0.8", features = ["multipart"] }
+tokio = { version = "1", features = ["net", "rt-multi-thread", "macros", "time"] }
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "stream", "multipart", "json"] }
+futures-util = "0.3"
+serde_json = "1"
+regex = "1"
+url = "2"
+percent-encoding = "2"
+uuid = { version = "1", features = ["v4"] }
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+strip = true
+panic = "abort"
