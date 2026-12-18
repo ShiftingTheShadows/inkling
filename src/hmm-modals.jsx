@@ -4291,6 +4291,9 @@ function SyncModal({ onClose }) {
   const restoreCounts = st => {
     if (!st) return 'No local data to compare.';
     const c = st.characters || {}, ch = st.chats || {}, f = st.folders || {}, s = st.scripts || {}, p = st.personas || {};
+    const keyLine = st.keysInBackup
+      ? `${st.keysInBackup} key${st.keysInBackup === 1 ? '' : 's'} in the backup, ${st.keysToFill} to fill in here`
+      : null;
     return [
       `${c.added} new character${c.added === 1 ? '' : 's'}`,
       `${c.updated} updated`,
@@ -4299,6 +4302,7 @@ function SyncModal({ onClose }) {
       f.added ? `${f.added} new folder${f.added === 1 ? '' : 's'}` : null,
       s.added ? `${s.added} new script${s.added === 1 ? '' : 's'}` : null,
       p.added ? `${p.added} new persona${p.added === 1 ? '' : 's'}` : null,
+      keyLine,
     ].filter(Boolean).join(' · ');
   };
   const applyRestore = async () => {

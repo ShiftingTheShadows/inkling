@@ -627,9 +627,9 @@ const S = {
       tavilyKey: '',
       braveKey: '',
       // Railway sync only: your own server may carry keys in its plain backup.
-      // Search and image-host keys by default; provider keys are opt-in.
+      // Both on by default: it is your own server.
       syncKeys: true,
-      syncProviderKeys: false,
+      syncProviderKeys: true,
       uiStyle: 'modern', // 'modern' (new look) | 'legacy' (the original square interface)
       chatSegments: true, // modern chat: quoted speech and *actions* read apart from prose
       uiPolish: true, // legacy: subtle rounded corners + motion; false = the old square look
@@ -3088,7 +3088,12 @@ const GistSync = {
   async previewRestore(data, { policy = 'sync' } = {}) {
     await __loadAllChats();
     const preset = policy === 'import' ? MERGE_POLICIES.import : MERGE_POLICIES.sync;
-    return mergePayloads(this.buildPayload(), data, { ...preset, localHasSettings: __get('hmm_settings', null) != null }).stats;
+    const stats = mergePayloads(this.buildPayload(), data, { ...preset, localHasSettings: __get('hmm_settings', null) != null }).stats;
+    // What the key block would do here, so a pull that fills nothing says why.
+    const cur = S.settings();
+    stats.keysInBackup = countSyncedKeys(data && data.keys);
+    stats.keysToFill = applySyncedKeys(cur, data && data.keys, { search: cur.syncKeys !== false, providerKeys: !!cur.syncProviderKeys }).applied;
+    return stats;
   },
   // mode 'merge' (default) keeps local data and folds the backup in; 'replace'
   // makes this device an exact copy (settings included, secrets excepted).

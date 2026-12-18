@@ -207,6 +207,15 @@ function App() {
   // Config lives in localStorage (not React state) since SyncModal owns it;
   // it dispatches 'hmm-railway-config-changed' whenever it's edited so this
   // restarts with the new url/token/enabled without needing a page reload.
+  // Provider keys now sync by default. Any device that has opened Settings
+  // already saved the old default (off), so flip it once.
+  useEffect(() => {
+    if (localStorage.getItem('hmm_keys_default_v2')) return;
+    localStorage.setItem('hmm_keys_default_v2', '1');
+    const cur = S.settings();
+    if (cur.syncProviderKeys === false) S.saveSettings({ ...cur, syncProviderKeys: true });
+  }, []);
+
   // Leftovers of the removed sync encryption: a stored key and its parameters.
   useEffect(() => { ['hmm_sync_crypto', 'hmm_sync_crypto_key'].forEach(k => localStorage.removeItem(k)); }, []);
 
