@@ -28,8 +28,12 @@ echo "Claude proxy: HTTP $code $(head -c 200 proxy.txt)"
 echo "Search: $(curl -s -m 60 -X POST "$url/api/search" -H 'content-type: application/json' -d '{"query":"android","provider":"duckduckgo"}' | head -c 300)"
 
 echo "--- on screen ---"
-adb shell uiautomator dump /sdcard/ui.xml >/dev/null && adb shell cat /sdcard/ui.xml | grep -oE '(text|content-desc)="[^"]+"' | head -40
+# The first dump switches accessibility on; the WebView fills in after that.
+adb shell uiautomator dump /sdcard/ui.xml >/dev/null; sleep 10
+adb shell uiautomator dump /sdcard/ui.xml >/dev/null
+screen=$(adb shell cat /sdcard/ui.xml | grep -oE '(text|content-desc)="[^"]+"' | head -40)
+echo "${screen:-(no text exposed)}"
 echo "--- app log ---"
-adb logcat -d | grep -E "RustStdoutStderr|AndroidRuntime|Tauri|chromium.*CONSOLE" | grep -viE "^$" | head -40
-adb logcat -d | grep -q "FATAL EXCEPTION.*" && adb logcat -d | grep -A15 "FATAL EXCEPTION" | grep -q "$pkg" && fail "crash in the log"
+adb logcat -d | grep -E "RustStdoutStderr|AndroidRuntime|Tauri|CONSOLE" | grep -v s_glBindAttribLocation | head -60
+if adb logcat -d | grep -A15 "FATAL EXCEPTION" | grep -q "$pkg"; then fail "crash in the log"; fi
 exit 0
