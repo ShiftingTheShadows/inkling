@@ -90,7 +90,7 @@ for (const [name, width, height, share] of PHONES) {
     check(`${name}: messages get the space`, m.messages >= height * share, `${m.messages}px of ${height}`);
     check(`${name}: nothing runs off sideways`, m.pageOverflow <= 0 && m.chatOverflow <= 1 && !m.offscreen.length, m.offscreen.join(', '));
     check(`${name}: one-line header and composer`, m.header <= 52 && m.input <= 60, `header ${m.header}, input ${m.input}`);
-    check(`${name}: composer on screen`, m.composerBottom <= height + 1 && m.sendRight <= width && m.inputWidth >= 180);
+    check(`${name}: composer on screen`, m.composerBottom <= height + 1 && m.composerBottom >= height - 4 && m.sendRight <= width && m.inputWidth >= 180);
 
     await page.click('.composer-tools-btn');
     await page.waitForTimeout(200);

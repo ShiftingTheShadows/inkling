@@ -1858,7 +1858,8 @@ body.ui-modern * { scrollbar-width: thin; scrollbar-color: color-mix(in oklab, v
    the assist buttons sit behind one button beside the composer. */
 .composer-tools-btn { display: none; }
 @media (max-width: 720px), (max-height: 520px) and (pointer: coarse) {
-  .app { grid-template-rows: 52px 1fr; }
+  /* body.ui-modern sets its own rows, so both selectors are needed. */
+  .app, body.ui-modern .app { grid-template-rows: 52px 1fr; }
   .statusbar { display: none; }
   .sidebar { bottom: env(safe-area-inset-bottom, 0px); }
   .sidebar-backdrop { bottom: env(safe-area-inset-bottom, 0px); }
@@ -1901,7 +1902,7 @@ body.ui-modern * { scrollbar-width: thin; scrollbar-color: color-mix(in oklab, v
 }
 /* A phone on its side is very short. */
 @media (max-height: 520px) and (pointer: coarse) {
-  .app { grid-template-rows: 44px 1fr; }
+  .app, body.ui-modern .app { grid-template-rows: 44px 1fr; }
   body .app .topbar { height: 44px; }
   .sidebar, .sidebar-backdrop { top: calc(44px + env(safe-area-inset-top, 0px)); }
   body .chat-view .chat-header { height: 42px; }
@@ -1909,10 +1910,14 @@ body.ui-modern * { scrollbar-width: thin; scrollbar-color: color-mix(in oklab, v
   .chat-status { display: none; }
   body .chat-view .messages-container { padding: 8px 10px 4px; }
   body .input-area .input-main { padding: 4px 8px 6px; }
+  body .input-area .input-statusbar { padding: 3px 8px 2px; }
+  body .input-area .fmt-bar { padding: 2px 8px 0; }
+  body .input-area .fmt-bar .fmt-btn { height: 26px; }
+  body .input-area .input-main > div.assist-col > button { height: 28px !important; }
 }
 /* On its side with the keyboard up: only the messages and the composer fit. */
 @media (max-height: 300px) and (pointer: coarse) {
-  .app { grid-template-rows: 1fr; }
+  .app, body.ui-modern .app { grid-template-rows: 1fr; }
   body .app .topbar, body .chat-view .chat-header, .chat-view .context-bar { display: none; }
   .input-area { max-height: 100%; overflow-y: auto; }
 }
