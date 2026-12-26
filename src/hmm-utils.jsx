@@ -528,6 +528,24 @@ const S = {
     }];
   },
   saveScripts: v => __set('hmm_scripts', v),
+  // Buddy — a separate general-purpose assistant, not a character card, so it
+  // lives under its own keys and never shows up in the character list.
+  buddy: () => ({
+    name: 'Buddy', personality: '', instructions: '', memories: [], memoryEnabled: true,
+    ...(__get('hmm_buddy', null) || {}),
+  }),
+  saveBuddy: v => __set('hmm_buddy', v),
+  buddyChats: () => {
+    const list = __get('hmm_buddy_chats', []);
+    return Array.isArray(list) ? list : [];
+  },
+  saveBuddyChats: v => __set('hmm_buddy_chats', Array.isArray(v) ? v : []),
+  buddyActiveChat: () => {
+    try { return localStorage.getItem('hmm_buddy_active') || ''; } catch { return ''; }
+  },
+  setBuddyActiveChat: id => {
+    try { id ? localStorage.setItem('hmm_buddy_active', id) : localStorage.removeItem('hmm_buddy_active'); } catch {}
+  },
   deleteCharData: id => {
     __mem.delete(`hmm_chat_${id}`); __mem.delete(`hmm_hist_${id}`); __mem.delete(`hmm_draft_${id}`); __mem.delete(`hmm_assist_${id}`); __mem.delete(`hmm_assist_fb_${id}`); __mem.delete(`hmm_facts_${id}`); __mem.delete(`hmm_assist_prefs_${id}`);
     __idbDel(`hmm_chat_${id}`); __idbDel(`hmm_hist_${id}`); __idbDel(`hmm_draft_${id}`); __idbDel(`hmm_assist_${id}`); __idbDel(`hmm_assist_fb_${id}`); __idbDel(`hmm_facts_${id}`); __idbDel(`hmm_assist_prefs_${id}`);
@@ -706,6 +724,14 @@ const S = {
 // Changelog: newest entry first. Bump the top `version` (a date works
 // fine) whenever entries are added so returning users get an auto-popup.
 const CHANGELOG = [
+  {
+    version: '2026-12-18b',
+    date: 'Dec 18, 2026',
+    items: [
+      'New: Buddy — a personal chatbot that is separate from your characters. Open it from the BUDDY button in the sidebar (or the speech-bubble button in the top bar). It keeps several chats of its own, has a name, personality and standing instructions you can edit, and remembers facts about you. Memories are learned in the background after a reply, can be added or deleted by hand, and are sent with every reply. Buddy chats and memories sync with the rest of your data like normal chats do.',
+      'New: Buddy can search the web (the 🌐 WEB toggle, remembered like the assist toggle) and shows what it searched with linked sources. Like the character assist, Buddy can propose edits to his own name, personality, instructions and memories; each proposal opens as a green/red diff you can edit before applying, apply all, or dismiss. You can also edit your own lines (SAVE or SAVE & RETRY), retry a reply, copy or delete messages.',
+    ],
+  },
   {
     version: '2026-12-18',
     date: 'Dec 18, 2026',
@@ -2733,6 +2759,215 @@ async function summarizeMessages(messages, char, settings) {
   return result.trim();
 }
 
+// ── Buddy helpers ─────────────────────────────────────────────────
+// Buddy is a personal assistant that holds chats, a personality and a list of
+// remembered facts about the user. Pure helpers so the prompt and memory rules
+// can be tested without storage.
+/* BUDDY-EXPORTS-START */
+function buddySystemPrompt(profile = {}, opts = {}) {
+  const name = String(profile && profile.name || 'Buddy').trim() || 'Buddy';
+  const p = profile || {};
+  const lines = [
+    `You are ${name}, the user's personal AI companion and a general-purpose assistant. You are not a roleplay character and not one of the story characters: talk like a real, thoughtful companion.`,
+    'Be helpful, honest and natural. Use plain, clear language. Ask a short follow-up question when it helps. Never claim to be human.',
+  ];
+  if (p.personality && String(p.personality).trim()) lines.push(`Your personality and way of speaking:\n${String(p.personality).trim()}`);
+  if (p.instructions && String(p.instructions).trim()) lines.push(`Standing instructions from the user:\n${String(p.instructions).trim()}`);
+  const mems = (Array.isArray(p.memories) ? p.memories : []).map(m => String(m || '').trim()).filter(Boolean);
+  if (mems.length) lines.push(`[WHAT YOU REMEMBER ABOUT THE USER]\n${mems.map(m => `- ${m}`).join('\n')}\nUse these memories naturally when they are relevant. Do not list them back unprompted.`);
+  if (opts.now) lines.push(`Current date and time: ${opts.now}.`);
+  if (opts.edits !== false) {
+    lines.push(
+      'DIRECT EDITS: when the user asks you to change something about yourself or to remember or forget something — or when you want to offer concrete text to save — append a fenced block at the very END of your reply:\n' +
+      '```edit\n{"name": "...", "personality": "...", "instructions": "...", "remember": ["..."], "forget": ["..."]}\n```\n' +
+      'Keep your normal reply ABOVE the block (do NOT paste the full new text in the prose too). Valid keys: name (your name), personality (your voice and style), instructions (standing rules from the user), remember (a JSON array of short new facts about the user to remember), forget (a JSON array of existing memories to remove, worded closely to how they are stored). Include ONLY the keys you are actually proposing. Omit the block entirely when nothing needs saving. Do not output JSON anywhere except inside that block.'
+    );
+  }
+  return lines.join('\n\n');
+}
+
+// Ask the utility model to pull out durable facts about the user from the last
+// exchange. Only new, lasting facts — never small talk or one-off requests.
+function buddyMemoryPrompt(existing = []) {
+  const known = (Array.isArray(existing) ? existing : []).map(m => String(m || '').trim()).filter(Boolean);
+  return [
+    'You keep the long-term memory of a personal AI assistant. Read the conversation excerpt and list ONLY new, durable facts about the user worth remembering in later chats (name, preferences, job, pets, people, ongoing projects, goals, likes and dislikes).',
+    'Skip small talk, transient details (today\'s mood, a one-off question), and anything already known.',
+    'Write each fact as one short plain sentence, third person about the user (for example: "Their name is Sam.").',
+    'Return ONLY a JSON array of strings. Return [] when there is nothing new.',
+    known.length ? `Already known:\n${known.map(k => `- ${k}`).join('\n')}` : 'Nothing is known about the user yet.',
+  ].join('\n\n');
+}
+
+// Reads the model's answer into a clean list of memory strings. Accepts a JSON
+// array, a bulleted list, or plain lines, so a model that ignores the JSON
+// request still contributes memories instead of being dropped.
+function parseBuddyMemories(text) {
+  const raw = String(text == null ? '' : text).trim();
+  if (!raw) return [];
+  let items = [];
+  const fenced = raw.replace(/^```[a-z]*\s*/i, '').replace(/```\s*$/i, '').trim();
+  try {
+    const parsed = JSON.parse(fenced);
+    if (Array.isArray(parsed)) items = parsed.map(v => (typeof v === 'string' ? v : v && v.text));
+    else if (parsed && Array.isArray(parsed.memories)) items = parsed.memories;
+  } catch {
+    const start = fenced.indexOf('[');
+    const end = fenced.lastIndexOf(']');
+    if (start >= 0 && end > start) {
+      try {
+        const arr = JSON.parse(fenced.slice(start, end + 1));
+        if (Array.isArray(arr)) items = arr.map(v => (typeof v === 'string' ? v : v && v.text));
+      } catch {}
+    }
+    if (!items.length) {
+      items = fenced.split(/\r?\n/).map(l => l.replace(/^\s*(?:[-*•]|\d+[.)])\s*/, '').replace(/^["']|["'],?$/g, '').trim());
+    }
+  }
+  return items.map(v => String(v || '').replace(/\s+/g, ' ').trim()).filter(v => v.length >= 3 && v.length <= 240);
+}
+
+// New memories are folded in without duplicates (case-insensitive) and the
+// list is capped so the prompt cannot grow without limit. Oldest go first.
+function mergeBuddyMemories(existing, incoming, max = 80) {
+  const out = [];
+  const seen = new Set();
+  const add = m => {
+    const t = String(m || '').replace(/\s+/g, ' ').trim();
+    if (!t) return;
+    const key = t.toLowerCase().replace(/[.!?]+$/, '');
+    if (seen.has(key)) return;
+    seen.add(key); out.push(t);
+  };
+  (Array.isArray(existing) ? existing : []).forEach(add);
+  (Array.isArray(incoming) ? incoming : []).forEach(add);
+  const limit = Math.max(1, Number(max) || 80);
+  return out.length > limit ? out.slice(out.length - limit) : out;
+}
+
+// First user line, trimmed to a short chat title.
+function buddyChatTitle(messages, fallback = 'New chat') {
+  const first = (Array.isArray(messages) ? messages : []).find(m => m && m.role === 'user' && String(m.content || '').trim());
+  const text = first ? String(first.content).replace(/\s+/g, ' ').trim() : '';
+  if (!text) return fallback;
+  return text.length > 42 ? text.slice(0, 42).trimEnd() + '…' : text;
+}
+const BUDDY_EDIT_LABELS = { name: 'Name', personality: 'Personality', instructions: 'Instructions', remember: 'Remember', forget: 'Forget' };
+const BUDDY_EDIT_KEYS = {
+  name: 'name', personality: 'personality', style: 'personality', tone: 'personality', voice: 'personality',
+  instructions: 'instructions', instruction: 'instructions', rules: 'instructions', custominstructions: 'instructions',
+  remember: 'remember', memory: 'remember', memories: 'remember', addmemories: 'remember', newmemories: 'remember',
+  forget: 'forget', remove: 'forget', removememories: 'forget', deletememories: 'forget',
+};
+
+function buddyEditKey(key) {
+  const raw = String(key || '').trim();
+  if (!raw) return '';
+  if (Object.prototype.hasOwnProperty.call(BUDDY_EDIT_LABELS, raw)) return raw;
+  return BUDDY_EDIT_KEYS[raw.replace(/[\s_-]+/g, '').toLowerCase()] || '';
+}
+
+// Normalises one parsed edit object into Buddy's editable fields. Lists are
+// accepted for remember/forget (or a single string), and a list handed for a
+// text field is rejoined. Unknown keys are dropped.
+function buddyEditsFromObject(obj) {
+  const edits = {};
+  Object.entries(obj && typeof obj === 'object' ? obj : {}).forEach(([k, v]) => {
+    const field = buddyEditKey(k);
+    if (!field) return;
+    if (field === 'remember' || field === 'forget') {
+      const list = Array.isArray(v) ? v : [v];
+      const items = list
+        .map(x => (typeof x === 'string' ? x : (x && typeof x === 'object' ? String(x.text ?? x.content ?? '') : '')))
+        .map(x => x.replace(/\s+/g, ' ').trim())
+        .filter(Boolean);
+      if (items.length) edits[field] = [...(edits[field] || []), ...items];
+    } else if (typeof v === 'string' && v.trim()) {
+      edits[field] = v.trim();
+    } else if (Array.isArray(v) && v.every(x => typeof x === 'string')) {
+      const joined = v.map(x => x.trim()).filter(Boolean).join('\n\n');
+      if (joined) edits[field] = joined;
+    }
+  });
+  return edits;
+}
+
+// Split a reply into the prose to show and the profile edits it proposes.
+// Same tolerant reader as the character assist: a fenced ```edit block, ```json,
+// a bare fence, an unterminated block or no block at all are all accepted.
+function parseBuddyEdits(text) {
+  const source = String(text ?? '');
+  const edits = {};
+  const consumed = [];
+  let unreadable = false;
+  const take = obj => {
+    const e = buddyEditsFromObject(obj);
+    const keys = Object.keys(e);
+    if (!keys.length) return false;
+    keys.forEach(k => {
+      edits[k] = (k === 'remember' || k === 'forget') ? [...(edits[k] || []), ...e[k]] : e[k];
+    });
+    return true;
+  };
+  assistFencedBlocks(source).forEach(b => {
+    const looksJson = /^\s*\{/.test(b.body) || /edit|json/.test(b.lang);
+    if (!looksJson) return;
+    const obj = assistParseJson(b.body);
+    if (obj) {
+      if (take(obj)) consumed.push(b);
+      else if (!b.closed) { unreadable = true; consumed.push(b); }
+    } else {
+      unreadable = true;
+      consumed.push(b);
+    }
+  });
+  if (!Object.keys(edits).length) {
+    const free = assistJsonObjects(source).filter(o => !consumed.some(c => o.start >= c.start && o.end <= c.end));
+    for (let i = free.length - 1; i >= 0; i--) {
+      const obj = assistParseJson(free[i].raw);
+      if (obj && take(obj)) { consumed.push(free[i]); break; }
+    }
+  }
+  let clean = source;
+  [...consumed].sort((a, b) => b.start - a.start).forEach(c => {
+    clean = clean.slice(0, c.start) + clean.slice(c.end);
+  });
+  clean = clean.replace(/\n{3,}/g, '\n\n').trim();
+  return { clean, edits: Object.keys(edits).length ? edits : null, unreadable };
+}
+
+const buddyMemKey = s => String(s ?? '').replace(/\s+/g, ' ').trim().toLowerCase().replace(/[.!?]+$/, '');
+
+// Applies a set of proposed edits to a Buddy profile and returns a new profile
+// plus the list of fields that actually changed. Pure: never mutates.
+function applyBuddyEdits(profile, edits) {
+  const p = { ...(profile || {}) };
+  const applied = [];
+  const e = edits || {};
+  ['name', 'personality', 'instructions'].forEach(f => {
+    if (typeof e[f] === 'string' && e[f].trim()) {
+      p[f] = f === 'name' ? e[f].trim().slice(0, 40) : e[f];
+      applied.push(f);
+    }
+  });
+  if (Array.isArray(e.remember) && e.remember.length) {
+    const before = Array.isArray(p.memories) ? p.memories : [];
+    const merged = mergeBuddyMemories(before, e.remember);
+    if (merged.length !== before.length) { p.memories = merged; applied.push('remember'); }
+  }
+  if (Array.isArray(e.forget) && e.forget.length) {
+    const before = Array.isArray(p.memories) ? p.memories : [];
+    const kill = e.forget.map(buddyMemKey).filter(Boolean);
+    const keep = before.filter(m => {
+      const key = buddyMemKey(m);
+      return !kill.some(k => k === key || (k.length >= 4 && (key.includes(k) || k.includes(key))));
+    });
+    if (keep.length !== before.length) { p.memories = keep; applied.push('forget'); }
+  }
+  return { profile: p, applied };
+}
+/* BUDDY-EXPORTS-END */
+
 // ── Backup merge ─────────────────────────────────────────────────
 // Restores used to overwrite every collection with the backup's copy, so an
 // old gist or an auto-sync poll could discard characters and chats typed on
@@ -2797,6 +3032,9 @@ function mergePayloads(local, remote, opts = {}) {
   const chats      = mergeChatMap(a.chats, b.chats, box('chats'), policy.chats);
   const histories  = mergeChatMap(a.histories, b.histories, box('histories'), policy.chats);
   const assistChats = mergeChatMap(a.assistChats, b.assistChats, box('assistChats'), policy.chats);
+  const buddyChats = mergeRecordList(a.buddyChats, b.buddyChats, box('buddyChats'), policy.records);
+  // Buddy profile: whichever copy was saved last wins, local on a tie/absence.
+  const buddy = (b.buddy && (!a.buddy || String(b.buddy.updatedAt || '') > String(a.buddy.updatedAt || ''))) ? b.buddy : (a.buddy || b.buddy || null);
 
   // Two scripts with the same name but different ids are both kept (nothing is
   // lost); they are counted so the UI can mention it.
@@ -2833,6 +3071,8 @@ function mergePayloads(local, remote, opts = {}) {
       lorebook,
       scripts,
       assistChats,
+      buddy,
+      buddyChats,
       folders,
     },
     stats,
@@ -3067,6 +3307,8 @@ const GistSync = {
       lorebook: S.lorebook(),
       scripts: S.scripts(),
       assistChats,
+      buddy: S.buddy(),
+      buddyChats: S.buddyChats(),
       folders: S.folders(),
     };
   },
@@ -3109,6 +3351,8 @@ const GistSync = {
     });
     Object.entries(d.histories || {}).forEach(([id, hist]) => { if (Array.isArray(hist)) S.saveHistory(id, hist); });
     Object.entries(d.assistChats || {}).forEach(([id, msgs]) => { if (Array.isArray(msgs) && msgs.length) S.saveAssistChat(id, msgs); });
+    if (d.buddy && typeof d.buddy === 'object') S.saveBuddy(d.buddy);
+    if (Array.isArray(d.buddyChats)) S.saveBuddyChats(d.buddyChats);
   },
   // Preview the merge without writing anything, for the restore dialog.
   async previewRestore(data, { policy = 'sync' } = {}) {
@@ -4914,4 +5158,6 @@ Object.assign(window, {
   sidebarSortOptions, sidebarSortValue, withSidebarSort, sidebarSortCharacters,
   textboxAutoAdvanceMs, shouldAutoAdvancePage,
   clampBlipVolume, blipForCharacter,
+  buddySystemPrompt, buddyMemoryPrompt, parseBuddyMemories, mergeBuddyMemories, buddyChatTitle,
+  parseBuddyEdits, applyBuddyEdits, BUDDY_EDIT_LABELS,
 });

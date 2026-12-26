@@ -161,6 +161,11 @@ function Sidebar() {
         ))}
       </div>
 
+      <button
+        className="btn-new-char buddy-open"
+        onClick={() => ctx.setPage('buddy')}
+        title="Buddy — your personal AI chat, separate from your characters"
+      >◎ BUDDY</button>
       <div style={{ display: 'flex' }}>
         <button className="btn-new-char" style={{ flex: 1.4 }} onClick={() => ctx.openModal('char-editor', null)}>
           <svg width="12" height="12" viewBox="0 0 24 24" fill="none">

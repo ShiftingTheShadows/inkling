@@ -1,7 +1,7 @@
 // hmm-app.jsx — Root App
 const { useState, useEffect, useCallback, useRef } = React;
 const { AppCtx, S, genId, GistSync, RailwaySync, CHANGELOG, providerProfile } = window;
-const { Sidebar, WelcomeScreen, ChatView, FoldersPage, McpSetupModal, LocalModelsModal } = window;
+const { Sidebar, WelcomeScreen, ChatView, FoldersPage, BuddyView, McpSetupModal, LocalModelsModal } = window;
 const { ToastStack, CommandPalette, SettingsModal, CharEditorModal, GroupEditorModal, ImportModal, HistoryModal, PersonasModal, SyncModal, LorebookModal, ChangelogModal, ContextInspectorModal, ShortcutSheetModal } = window;
 
 // Persistent warning when a storage write fails. A toast would vanish before
@@ -469,6 +469,9 @@ function App() {
           </button>
 
           <div className="topbar-right">
+            <button className="btn-icon" title="Buddy — personal AI chat (separate from characters)" onClick={() => setPage('buddy')} style={{ color: page === 'buddy' ? 'var(--accent)' : undefined }}>
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none"><path d="M21 12C21 16.42 16.97 20 12 20C10.79 20 9.63 19.79 8.57 19.41L3 21L4.47 16.17C3.55 14.97 3 13.56 3 12C3 7.58 7.03 4 12 4C16.97 4 21 7.58 21 12Z" stroke="currentColor" strokeWidth="2" strokeLinejoin="round"/><path d="M8 11H8.01M12 11H12.01M16 11H16.01" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round"/></svg>
+            </button>
             <button className="btn-icon" title="Scripts / World Info" onClick={() => openModal('lorebook')}>
               <svg width="15" height="15" viewBox="0 0 24 24" fill="none"><path d="M4 4V20C4 20.5 4.5 21 5 21H19C19.5 21 20 20.5 20 20V8L14 2H5C4.5 2 4 2.5 4 3V4Z" stroke="currentColor" strokeWidth="2" strokeLinejoin="round"/><path d="M14 2V8H20" stroke="currentColor" strokeWidth="2" strokeLinejoin="round"/><path d="M8 13H16M8 17H13" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round"/></svg>
             </button>
@@ -499,6 +502,8 @@ function App() {
           <main className="chat-area">
             {page === 'folders'
               ? <FoldersPage onClose={() => setPage(null)} />
+              : page === 'buddy'
+              ? <BuddyView />
               : !currentChar
               ? <WelcomeScreen chars={chars} onNewChar={() => openModal('char-editor', null)} onImport={() => openModal('import')} onSelectChar={selectChar} />
               : <ChatView key={currentChar.id} />

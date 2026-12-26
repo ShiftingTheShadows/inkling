@@ -1872,6 +1872,79 @@ body.present-mode .tbx { font-size: 19px; padding: 16px 18px; max-width: 980px; 
 .present-exit { position: fixed; top: 12px; right: 12px; z-index: 600; font-family: var(--font); font-size: 10px; letter-spacing: 0.1em; padding: 6px 10px; background: var(--surface2); color: var(--text2); border: 1px solid var(--border3); cursor: pointer; }
 .present-exit:hover { color: var(--text); border-color: var(--accent); }
 .tbx-num { display: inline-flex; align-items: center; justify-content: center; width: 15px; height: 15px; border: 1px solid currentColor; font-size: 9px; opacity: 0.7; }
+
+/* ── Buddy: personal assistant page, separate from characters ───── */
+.buddy-page { flex: 1; display: flex; min-width: 0; min-height: 0; background: var(--bg); overflow: hidden; }
+.buddy-list { width: 230px; flex-shrink: 0; display: flex; flex-direction: column; background: var(--surface); border-right: 1px solid var(--border2); overflow: hidden; }
+.buddy-list-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 10px 12px; border-bottom: 1px solid var(--border); flex-shrink: 0; }
+.buddy-brand { font-size: 11px; font-weight: 700; letter-spacing: 0.14em; color: var(--accent); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.buddy-list-items { flex: 1; overflow-y: auto; padding: 6px; }
+.buddy-list-empty { font-size: 11px; color: var(--text3); padding: 10px 6px; line-height: 1.5; }
+.buddy-item { display: flex; align-items: center; gap: 6px; padding: 7px 8px; margin-bottom: 4px; border: 1px solid transparent; cursor: pointer; }
+.buddy-item:hover { background: var(--surface2); border-color: var(--border2); }
+.buddy-item.active { background: var(--accent3); border-color: var(--accent3); }
+.buddy-item-text { flex: 1; min-width: 0; }
+.buddy-item-title { font-size: 11px; color: var(--text); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.buddy-item.active .buddy-item-title { color: var(--accent); font-weight: 700; }
+.buddy-item-sub { font-size: 9px; color: var(--text3); }
+.buddy-item-actions { display: flex; gap: 2px; opacity: 0; transition: opacity 0.12s; }
+.buddy-item:hover .buddy-item-actions, .buddy-item.active .buddy-item-actions { opacity: 1; }
+@media (hover: none) { .buddy-item-actions { opacity: 1; } }
+.buddy-item-actions button { width: 20px; height: 20px; font-size: 12px; line-height: 1; color: var(--text2); border: 1px solid var(--border2); background: var(--surface3); }
+.buddy-item-actions button:hover { color: var(--accent); border-color: var(--accent); }
+.buddy-main { flex: 1; min-width: 0; display: flex; flex-direction: column; overflow: hidden; }
+.buddy-header { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 8px 14px; border-bottom: 1px solid var(--border2); background: var(--surface); flex-shrink: 0; flex-wrap: wrap; }
+.buddy-header-title { display: flex; flex-direction: column; min-width: 0; }
+.buddy-header-name { font-size: 13px; font-weight: 700; color: var(--text); }
+.buddy-header-sub { font-size: 10px; color: var(--text3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 46vw; }
+.buddy-header-actions { display: flex; gap: 6px; flex-shrink: 0; }
+.buddy-panel { border-bottom: 1px solid var(--border2); background: var(--surface2); padding: 10px 14px; max-height: 46vh; overflow-y: auto; flex-shrink: 0; }
+.buddy-panel-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 8px; }
+.buddy-panel-title { font-size: 10px; font-weight: 700; letter-spacing: 0.16em; color: var(--accent); }
+.buddy-mem-add { display: flex; gap: 6px; margin-bottom: 8px; }
+.buddy-mem-add .form-input { flex: 1; min-width: 0; }
+.buddy-mem-list { display: flex; flex-direction: column; gap: 4px; }
+.buddy-mem-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 11px; color: var(--text); background: var(--surface3); border: 1px solid var(--border2); padding: 5px 8px; }
+.buddy-mem-row button { color: var(--text3); font-size: 14px; line-height: 1; padding: 0 2px; }
+.buddy-mem-row button:hover { color: var(--danger); }
+.buddy-messages { flex: 1; overflow-y: auto; padding: 18px max(14px, 5vw) 10px; display: flex; flex-direction: column; gap: 14px; }
+.buddy-empty { margin: auto; text-align: center; max-width: 360px; padding: 20px; }
+.buddy-empty-icon { font-size: 30px; color: var(--accent); margin-bottom: 8px; }
+.buddy-empty-title { font-size: 16px; font-weight: 700; color: var(--text); margin-bottom: 6px; }
+.buddy-empty-sub { font-size: 11px; color: var(--text3); line-height: 1.6; }
+.buddy-msg { display: flex; flex-direction: column; gap: 3px; max-width: 760px; width: 100%; margin: 0 auto; }
+.buddy-msg.user { align-items: flex-end; }
+.buddy-msg.assistant { align-items: flex-start; }
+.buddy-msg-who { font-size: 9px; font-weight: 700; letter-spacing: 0.12em; color: var(--text3); }
+.buddy-msg.user .msg-content { background: var(--accent3); color: var(--accent); padding: 8px 12px; max-width: 80%; }
+.buddy-msg.assistant .msg-content { background: var(--surface2); border: 1px solid var(--border); padding: 9px 12px; max-width: 92%; }
+.buddy-msg-error { font-size: 11px; color: var(--danger); border: 1px solid var(--danger); background: color-mix(in srgb, var(--danger) 8%, transparent); padding: 7px 10px; }
+.buddy-thinking { font-size: 12px; color: var(--text3); padding: 0 4px; max-width: 760px; width: 100%; margin: 0 auto; }
+.buddy-composer { display: flex; gap: 8px; align-items: stretch; padding: 10px max(14px, 5vw); border-top: 1px solid var(--border2); background: var(--surface); flex-shrink: 0; }
+.buddy-composer .msg-input { flex: 1; min-width: 0; resize: none; padding: 8px 10px; min-height: 42px; max-height: 160px; }
+.buddy-composer .btn-send { padding: 0 16px; }
+.buddy-stop { border-color: var(--danger); color: var(--danger); }
+.buddy-open { border-top: 1px solid var(--border2); }
+.buddy-edits { margin-top: 6px; width: 100%; background: var(--surface2); border: 1px solid var(--border2); padding: 8px 10px; }
+.buddy-edit-list { display: flex; flex-direction: column; gap: 3px; font-size: 11.5px; line-height: 1.55; padding: 2px 0; }
+.buddy-hint { padding: 0 max(14px, 5vw) 8px; font-size: 9px; color: var(--text3); letter-spacing: 0.03em; background: var(--surface); flex-shrink: 0; }
+.buddy-msg .assist-msg-actions { margin-top: 4px; }
+.buddy-msg .assist-msg-editor { width: 100%; }
+.buddy-msg.user .assist-msg-editor .form-textarea { background: var(--surface2); }
+@media (max-width: 720px) {
+  .buddy-page { flex-direction: column; }
+  .buddy-list { width: 100%; max-height: 132px; border-right: none; border-bottom: 1px solid var(--border2); }
+  .buddy-list-items { display: flex; gap: 6px; overflow-x: auto; padding: 6px; }
+  .buddy-item { flex-shrink: 0; max-width: 170px; margin-bottom: 0; }
+  .buddy-messages { padding: 12px 10px 8px; }
+  .buddy-composer { padding: 8px 10px; }
+}
+body.ui-modern .buddy-item, body.ui-modern .buddy-msg .msg-content, body.ui-modern .buddy-mem-row, body.ui-modern .buddy-panel { border-radius: 8px; }
+[data-theme="win98"] .buddy-page, [data-theme="win98"] .buddy-list, [data-theme="win98"] .buddy-header, [data-theme="win98"] .buddy-composer, [data-theme="win98"] .buddy-panel { background: #c0c0c0 !important; }
+[data-theme="win98"] .buddy-messages { background: #008080 !important; }
+[data-theme="win98"] .buddy-brand, [data-theme="win98"] .buddy-panel-title { color: #000080 !important; }
+[data-theme="win98"] .buddy-item.active { background: #000080 !important; }
+[data-theme="win98"] .buddy-item.active .buddy-item-title { color: #ffffff !important; }
 </style>
 </head>
 <body>
@@ -1912,6 +1985,7 @@ if ('serviceWorker' in navigator && location.protocol.startsWith('http')) {
 <script type="text/babel" src="src/hmm-modals.jsx"></script>
 <script type="text/babel" src="src/hmm-mcp.jsx"></script>
 <script type="text/babel" src="src/hmm-local.jsx"></script>
+<script type="text/babel" src="src/hmm-buddy.jsx"></script>
 <script type="text/babel" src="src/hmm-app.jsx"></script>
 </body>
 </html>
