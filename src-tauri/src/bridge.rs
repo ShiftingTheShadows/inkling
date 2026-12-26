@@ -64,6 +64,47 @@ pub fn init_script(origin: &str, token: &str) -> String {
 }})();"#)
 }
 
+/// Android's WebView ignores `<a download>` on blob URLs, so every export would
+/// silently do nothing. Send the blob to the app, which puts it in Downloads.
+#[cfg_attr(desktop, allow(dead_code))]
+pub fn download_script(origin: &str, token: &str) -> String {
+    format!(r#"
+;(() => {{
+  if (location.origin !== {origin:?}) return;
+  const T = {token:?};
+  const blobs = new Map();
+  const make = URL.createObjectURL.bind(URL), revoke = URL.revokeObjectURL.bind(URL);
+  URL.createObjectURL = o => {{ const u = make(o); if (o instanceof Blob) blobs.set(u, o); return u; }};
+  URL.revokeObjectURL = u => {{ blobs.delete(u); revoke(u); }};
+  // Takes the blob at once: callers revoke the URL right after clicking.
+  const save = a => {{
+    const blob = a.download && blobs.get(a.href);
+    if (!blob) return false;
+    const name = a.download;
+    const fail = () => window.alert('Could not save ' + name);
+    fetch('/__inkling/save?name=' + encodeURIComponent(name), {{
+      method: 'POST', body: blob,
+      headers: {{ 'x-inkling-token': T, 'content-type': blob.type || 'application/octet-stream' }},
+    }}).then(r => {{ if (!r.ok) fail(); }}, fail);
+    return true;
+  }};
+  const click = HTMLAnchorElement.prototype.click;
+  HTMLAnchorElement.prototype.click = function () {{ if (!save(this)) click.call(this); }};
+  document.addEventListener('click', e => {{
+    const a = e.target && e.target.closest && e.target.closest('a[download]');
+    if (a && save(a)) e.preventDefault();
+  }}, true);
+}})();"#)
+}
+
+/// A download name with nothing that could leave its folder.
+#[cfg_attr(desktop, allow(dead_code))]
+pub fn file_name(raw: &str) -> String {
+    let clean: String = raw.chars().map(|c| if c.is_control() || "/\\:*?\"<>|".contains(c) { '_' } else { c }).collect();
+    let clean = clean.trim_start_matches('.').trim();
+    if clean.is_empty() { "inkling-export".into() } else { clean.chars().take(120).collect() }
+}
+
 pub async fn handle(state: AppState, req: Request) -> Response {
     let ok_token = req.headers().get("x-inkling-token").and_then(|v| v.to_str().ok()) == Some(state.token.as_ref());
     // State-changing calls must come from our own page, not another site that
@@ -90,6 +131,16 @@ pub async fn handle(state: AppState, req: Request) -> Response {
             tauri::async_runtime::spawn(crate::updater::run_check(state.clone(), true));
             json_response(200, &json!({ "status": "checking" }))
         }
+        #[cfg(target_os = "android")]
+        (Method::POST, "save") => crate::android::save_request(&state, req).await,
+        // On Android "restart" is the INSTALL button: hand the APK to the system.
+        #[cfg(target_os = "android")]
+        (Method::POST, "restart") => {
+            let status = crate::updater::status(&state);
+            if let Some(v) = status.strip_prefix("downloaded:") { crate::android::install(&state, v); }
+            json_response(200, &json!({ "ok": true }))
+        }
+        #[cfg(desktop)]
         (Method::POST, "restart") => {
             let app = state.app.clone();
             tauri::async_runtime::spawn(async move {
@@ -115,6 +166,13 @@ pub async fn handle(state: AppState, req: Request) -> Response {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn download_names_stay_in_the_folder() {
+        assert_eq!(file_name("../../etc/passwd"), "_.._etc_passwd");
+        assert_eq!(file_name("Aria_chat_2026-12-26.md"), "Aria_chat_2026-12-26.md");
+        assert_eq!(file_name("..."), "inkling-export");
+    }
 
     #[test]
     fn script_embeds_origin_and_token() {

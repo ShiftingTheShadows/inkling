@@ -362,7 +362,7 @@ function CommandPalette() {
 // Desktop app (Electron or Tauri): the bridge exposes window.inklingDesktop, so
 // this block shows the app version and a real CHECK FOR UPDATES button only in
 // the AppImage / .deb / .tar.gz build. The website shows nothing extra.
-const DESKTOP_STATUS_TEXT = s => {
+const DESKTOP_STATUS_TEXT = (s, android) => {
   if (!s) return '';
   const i = String(s).indexOf(':');
   const kind = i < 0 ? String(s) : String(s).slice(0, i);
@@ -370,7 +370,7 @@ const DESKTOP_STATUS_TEXT = s => {
   if (kind === 'checking') return 'Checking for updates…';
   if (kind === 'available') return `Downloading Inkling ${v}…`;
   if (kind === 'downloading') return `Downloading update… ${v}%`;
-  if (kind === 'downloaded') return `Inkling ${v} is downloaded. Restart to install it.`;
+  if (kind === 'downloaded') return `Inkling ${v} is downloaded. ${android ? 'Tap INSTALL UPDATE.' : 'Restart to install it.'}`;
   if (kind === 'none') return 'You are on the latest version.';
   if (kind === 'update') return `Inkling ${v} is available — the download page is open in your browser.`;
   if (kind === 'error') return `Update check failed: ${v}`;
@@ -387,16 +387,18 @@ function DesktopAbout() {
     return typeof off === 'function' ? off : undefined;
   }, []);
   if (!bridge) return null;
-  const text = DESKTOP_STATUS_TEXT(status);
+  // The Android app shares this block; its "restart" opens the system installer.
+  const android = info?.platform === 'android';
+  const text = DESKTOP_STATUS_TEXT(status, android);
   return (
     <div style={{ background: 'var(--surface2)', border: '1px solid var(--border2)', padding: '10px 14px', marginTop: 10 }}>
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
         <span style={{ fontSize: 10, color: 'var(--text2)', letterSpacing: '0.08em' }}>
-          DESKTOP APP{info ? ` · v${info.version}` : ''}{info ? ` · ${info.runtime || `Electron ${info.electron}`}` : ''}
+          {android ? 'ANDROID' : 'DESKTOP'} APP{info ? ` · v${info.version}` : ''}{info ? ` · ${info.runtime || `Electron ${info.electron}`}` : ''}
         </span>
         <div style={{ display: 'flex', gap: 6 }}>
           {String(status).startsWith('downloaded:') && bridge.restart && (
-            <button className="btn-primary btn-sm" onClick={() => bridge.restart().catch(() => {})}>RESTART &amp; INSTALL</button>
+            <button className="btn-primary btn-sm" onClick={() => bridge.restart().catch(() => {})}>{android ? 'INSTALL UPDATE' : 'RESTART & INSTALL'}</button>
           )}
           <button className="btn-secondary btn-sm" onClick={() => bridge.checkForUpdates?.().catch(() => {})}>CHECK FOR UPDATES</button>
         </div>

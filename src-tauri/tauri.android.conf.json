@@ -1,0 +1,6 @@
+{
+  "identifier": "app.inkling.android",
+  "bundle": {
+    "createUpdaterArtifacts": false
+  }
+}

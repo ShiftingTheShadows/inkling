@@ -7,15 +7,17 @@ license = "MIT"
 repository = "https://github.com/ShiftingTheShadows/inkling"
 edition = "2021"
 
+# Android loads the app as a library; desktop runs src/main.rs, which calls it.
+[lib]
+name = "inkling_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
 tauri = { version = "2", features = [] }
-tauri-plugin-single-instance = "2"
-tauri-plugin-window-state = "2"
 tauri-plugin-opener = "2"
-tauri-plugin-updater = "2"
 axum = { version = "0.8", features = ["multipart"] }
 tokio = { version = "1", features = ["net", "rt-multi-thread", "macros", "time"] }
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "stream", "multipart", "json"] }
@@ -25,6 +27,11 @@ regex = "1"
 url = "2"
 percent-encoding = "2"
 uuid = { version = "1", features = ["v4"] }
+
+[target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
+tauri-plugin-single-instance = "2"
+tauri-plugin-window-state = "2"
+tauri-plugin-updater = "2"
 
 [profile.release]
 opt-level = "s"

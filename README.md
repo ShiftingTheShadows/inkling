@@ -135,6 +135,12 @@ push a `v*` tag). It needs the updater signing key set up first; the steps are a
 `.github/workflows/desktop-tauri.yml`. It uses the same port and `INKLING_PORT` override as
 the Electron app.
 
+## Android app
+
+An arm64 APK built from `src-tauri/`, which updates itself from GitHub Releases (you
+confirm each install). Install, signing and release steps are in
+[docs/ANDROID.md](docs/ANDROID.md).
+
 ## Running it
 
 ```

@@ -11,3 +11,8 @@ desktop/node_modules
 
 src-tauri/target
 src-tauri/gen
+
+# Android signing keys never belong in the repo
+*.jks
+*.keystore
+*.p12
