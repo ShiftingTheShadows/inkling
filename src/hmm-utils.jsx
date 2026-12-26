@@ -502,7 +502,9 @@ const S = {
   },
   // G8: the assist panel's last length/direction per chat. Device-local like a
   // draft — it is a working preference, not part of the character record.
-  assistPrefs: id => (id ? __get(`hmm_assist_prefs_${id}`, {}) : {}),
+  // Normalised on the way out: a chat with nothing saved must still give the
+  // panel strings, or its state goes undefined and RUN crashes.
+  assistPrefs: id => assistPrefsNormalize(id ? __get(`hmm_assist_prefs_${id}`, {}) : {}),
   saveAssistPrefs: (id, v) => {
     if (!id) return false;
     const clean = assistPrefsNormalize(v);

@@ -156,6 +156,18 @@ try {
   eq('the same while streaming', await call(ask, {}, claude, () => {}, { system: 's' }), 'one two');
 } catch (e) { ok('callAI cases run', false, e.stack); }
 
+// ── a chat with nothing saved ──────────────────────────────────
+// The panel loads these straight into state; an {} here made RUN throw
+// "reading 'trim'" on every chat that had never saved a choice.
+attempt('unsaved panel prefs', () => {
+  const line = utils.match(/^  assistPrefs: (id => .*),$/m)[1];
+  const { assistPrefsNormalize } = load('ASSIST-STYLE');
+  const assistPrefs = new Function('__get', 'assistPrefsNormalize', `return ${line};`)((k, fb) => fb, assistPrefsNormalize);
+  const blank = { length: 'medium', direction: '', tone: '' };
+  eq('a chat with nothing saved gets defaults', assistPrefs('c1'), blank);
+  eq('so does no chat at all', assistPrefs(null), blank);
+});
+
 // ── wiring ─────────────────────────────────────────────────────
 const chat = read('src/hmm-chat.jsx');
 const modals = read('src/hmm-modals.jsx');
