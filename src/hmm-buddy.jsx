@@ -7,9 +7,14 @@
 // which sources it read, and proposes edits in a fenced ```edit block that
 // open as diffs with APPLY / ✎ EDIT / DISMISS before anything is saved. It
 // also supports editing your own lines, retrying a reply, copy and delete.
+//
+// Characters stay out of it until you name one: Buddy then asks to read that
+// card, for that chat only (the rule is buddyTurn in hmm-utils). With access
+// he can propose changes to the card, which land only when you apply them.
 const { useState, useEffect, useRef, useContext } = React;
 const { AppCtx, S, genId, callAI, renderMarkdown, utilitySettings, AssistDiffView,
-  buddySystemPrompt, buddyMemoryPrompt, parseBuddyMemories, mergeBuddyMemories, buddyChatTitle,
+  buddyTurn, buddyAllowedCards, parseBuddyCardEdits, buddyApplyCardEdit, buddyUndoCardEdit,
+  buddyMemoryTranscript, ASSIST_EDIT_LABELS, buddyMemoryPrompt, parseBuddyMemories, mergeBuddyMemories, buddyChatTitle,
   parseBuddyEdits, applyBuddyEdits, BUDDY_EDIT_LABELS, stripAssistEditStream,
   normalizeSearchEvent, searchEventEmpty, searchEventHasData, thinkingLabel } = window;
 
@@ -90,6 +95,10 @@ function BuddyView() {
   const active = chats.find(c => c.id === activeId) || null;
   const messages = active?.messages || [];
   const buddyName = (profile.name || 'Buddy').trim() || 'Buddy';
+  const chars = ctx.chars || [];
+  const charsRef = useRef(chars);
+  charsRef.current = chars;
+  const readable = buddyAllowedCards(active, chars);
 
   useEffect(() => {
     if (endRef.current) endRef.current.scrollTop = endRef.current.scrollHeight;
@@ -188,13 +197,10 @@ function BuddyView() {
   // Ask the utility model for new durable facts about the user, in the
   // background, after a reply. Failures are silent: memory is a bonus, never
   // something that blocks or spoils a chat.
-  const extractMemories = async msgs => {
+  const extractMemories = async (msgs, userOnly) => {
     const p = profileRef.current;
     if (p.memoryEnabled === false) return;
-    const transcript = msgs.slice(-6)
-      .map(m => `${m.role === 'user' ? 'User' : buddyName}: ${typeof m.content === 'string' ? m.content : ''}`)
-      .filter(l => l.trim())
-      .join('\n');
+    const transcript = buddyMemoryTranscript(msgs, buddyName, userOnly);
     if (!transcript) return;
     const fake = { name: buddyName, description: '', personality: '', scenario: '', firstMessage: '', exampleDialogues: '', systemPrompt: '' };
     try {
@@ -227,9 +233,24 @@ function BuddyView() {
   // half-streamed edit block, then stores the prose, proposals, search trace
   // and title on the chat.
   const runReply = async (chatId, baseMsgs) => {
+    const chat = chatsRef.current.find(c => c.id === chatId);
+    const turn = buddyTurn({
+      profile: profileRef.current, chat, history: baseMsgs, chars: charsRef.current, now: new Date().toLocaleString(),
+    });
+    // A newly named character: show the request and send nothing until answered.
+    if (turn.ask.length) {
+      setEditing(null);
+      setEditProp(null);
+      updateChat(chatId, c => {
+        const messages = baseMsgs.map((m, i) => i === baseMsgs.length - 1 ? { ...m, ask: turn.ask } : m);
+        return { messages, title: (c.title && c.title !== 'New chat') ? c.title : buddyChatTitle(messages) };
+      });
+      return;
+    }
+    const history = baseMsgs.map(({ ask: _lapsed, ...m }) => m);
     const streamId = genId();
     const streamMsg = { id: streamId, role: 'assistant', content: '', timestamp: new Date().toISOString() };
-    updateChat(chatId, { messages: [...baseMsgs, streamMsg] });
+    updateChat(chatId, { messages: [...history, streamMsg] });
     const ctl = new AbortController();
     abortRef.current = ctl;
     resetTrace();
@@ -237,13 +258,13 @@ function BuddyView() {
     setGenerating(true);
     setEditing(null);
     setEditProp(null);
-    const system = buddySystemPrompt(profileRef.current, { now: new Date().toLocaleString() });
+    const { system, cards } = turn;
     const fake = { name: buddyName, description: '', personality: '', scenario: '', firstMessage: '', exampleDialogues: '', systemPrompt: '' };
     const baseSettings = S.settings();
     const callSettings = { ...baseSettings, webSearch: web, maxTokens: Math.max(4096, baseSettings.maxTokens || 1024) };
     let acc = '';
     try {
-      const result = await callAI(baseMsgs, fake, callSettings, partial => {
+      const result = await callAI(history, fake, callSettings, partial => {
         if (ctl.signal.aborted && !partial) return;
         acc = partial;
         updateChat(chatId, c => ({
@@ -267,13 +288,17 @@ function BuddyView() {
       });
       const finalText = acc.trim() ? acc : (typeof result === 'string' ? result.trim() : '');
       const stopped = ctl.signal.aborted;
-      const { clean, edits, unreadable } = parseBuddyEdits(finalText);
+      const card = parseBuddyCardEdits(finalText, cards);
+      const { clean, edits, unreadable } = parseBuddyEdits(card.clean);
+      const cardEdits = card.cardEdits;
+      if (card.unreadable) ctx.addToast('A card change from that reply came through broken or cut off. Ask Buddy to send it again.', 'warning');
+      if (card.refused) ctx.addToast('Buddy tried to edit a card he has not been allowed to read, so it was ignored', 'warning');
       if (unreadable && !edits) ctx.addToast('That reply had an edit block I could not read — ask Buddy to resend just the changes', 'warning');
       // A reply that already proposes remember/forget edits owns its memory
       // changes — the user reviews and applies them. Running the background
       // extractor too would save the same facts twice.
       const hasMemoryEdits = !!(edits && (edits.remember || edits.forget));
-      const body = clean || (stopped ? '⏹ Stopped before anything came back.' : '(no response — try again)');
+      const body = clean || (stopped ? '⏹ Stopped before anything came back.' : cardEdits.length ? 'Proposed changes below.' : '(no response — try again)');
       const trace = {
         ...(traceRef.current.thinking ? { thinking: traceRef.current.thinking } : {}),
         thinkMs: Date.now() - (traceRef.current.started || Date.now()),
@@ -281,12 +306,15 @@ function BuddyView() {
       };
       updateChat(chatId, c => {
         const finished = (c.messages || []).map(m => m.id === streamId
-          ? { ...m, content: body, ...(edits ? { edits } : {}), ...(stopped ? { stopped: true } : {}), ...trace }
+          ? { ...m, content: body, ...(edits ? { edits } : {}), ...(cardEdits.length ? { cardEdits } : {}), ...(stopped ? { stopped: true } : {}), ...trace }
           : m);
         const title = (c.title && c.title !== 'New chat') ? c.title : buddyChatTitle(finished);
         return { title, messages: finished };
       });
-      if (body && !body.startsWith('⏹') && !hasMemoryEdits) extractMemories([...baseMsgs, { role: 'assistant', content: clean || body }]);
+      if (body && !body.startsWith('⏹') && !hasMemoryEdits) {
+        const userOnly = !!(chat?.cardsRead || cards.length);
+        extractMemories([...history, { role: 'assistant', content: clean || body }], userOnly);
+      }
     } catch (e) {
       const aborted = e?.name === 'AbortError' || ctl.signal.aborted;
       if (aborted) {
@@ -326,7 +354,8 @@ function BuddyView() {
     setInput('');
     const userMsg = { id: genId(), role: 'user', content: text, timestamp: new Date().toISOString() };
     const chatNow = chatsRef.current.find(c => c.id === chatId);
-    const baseMsgs = [...(chatNow?.messages || []), userMsg];
+    // An unanswered access request lapses once you move on.
+    const baseMsgs = [...(chatNow?.messages || []).map(({ ask: _lapsed, ...m }) => m), userMsg];
     updateChat(chatId, { messages: baseMsgs });
     runReply(chatId, baseMsgs);
   };
@@ -340,11 +369,16 @@ function BuddyView() {
     if (!text) { ctx.addToast('A message cannot be empty', 'warning'); return; }
     const idx = editing.index;
     const msgs = active.messages || [];
-    const next = msgs.map((m, i) => i === idx
-      ? { ...m, content: text, edited: true, stopped: false, error: false }
-      : m);
+    // New wording is a new question: forget an earlier "not now" for it. A
+    // message still waiting on permission has no reply to keep, so SAVE sends.
+    const waiting = !!msgs[idx]?.ask;
+    const next = msgs.map((m, i) => {
+      if (i !== idx) return m;
+      const { noAccess: _n, ask: _a, ...rest } = m;
+      return { ...rest, content: text, edited: true, stopped: false, error: false };
+    });
     setEditing(null);
-    if (rerun) {
+    if (rerun || waiting) {
       const history = next.slice(0, idx + 1);
       updateChat(active.id, { messages: history });
       runReply(active.id, history);
@@ -368,6 +402,85 @@ function BuddyView() {
   const copyMsg = async text => {
     try { await navigator.clipboard.writeText(text || ''); ctx.addToast('Copied', 'success'); }
     catch { ctx.addToast('Could not copy on this device', 'error'); }
+  };
+
+  // ── Character access ───────────────────────────────────────────
+  const answerAccess = (msgId, charId, allow) => {
+    if (generating || !active) return;
+    const chatId = active.id;
+    const next = updateChat(chatId, c => allow
+      ? { charAccess: [...new Set([...(c.charAccess || []), charId])], cardsRead: true }
+      : { messages: (c.messages || []).map(m => m.id === msgId ? { ...m, noAccess: [...(m.noAccess || []), charId] } : m) });
+    const msgs = next?.messages || [];
+    // runReply asks about whoever is left, or answers once nobody is.
+    if (msgs[msgs.length - 1]?.id === msgId) runReply(chatId, msgs);
+  };
+  const revokeAccess = charId => {
+    if (generating || !active) return;
+    updateChat(active.id, c => ({ charAccess: (c.charAccess || []).filter(id => id !== charId) }));
+  };
+
+  // ── Proposed card changes ──────────────────────────────────────
+  const saveCard = next => {
+    const stamped = { ...next, updatedAt: new Date().toISOString() };
+    charsRef.current = charsRef.current.map(c => c.id === stamped.id ? stamped : c);
+    ctx.setChars(prev => {
+      const list = prev.map(c => c.id === stamped.id ? stamped : c);
+      S.saveChars(list);
+      return list;
+    });
+    if (ctx.currentChar?.id === stamped.id) ctx.setCurrentChar(stamped);
+  };
+  // Rewrites one card entry on one message; entries with nothing left are dropped.
+  const updateCardEntry = (chatId, msgId, charId, change) => {
+    updateChat(chatId, c => ({
+      messages: (c.messages || []).map(m => {
+        if (m.id !== msgId || !m.cardEdits) return m;
+        const cardEdits = m.cardEdits
+          .map(e => e.charId === charId ? change(e) : e)
+          .filter(e => Object.keys(e.fields).length || e.done?.length);
+        if (cardEdits.length) return { ...m, cardEdits };
+        const { cardEdits: _dropped, ...rest } = m;
+        return rest;
+      }),
+    }));
+  };
+  const applyCard = (chatId, msgId, charId, fields) => {
+    let card = charsRef.current.find(c => c.id === charId);
+    if (!card) { ctx.addToast('That character no longer exists', 'warning'); return; }
+    const done = [];
+    Object.entries(fields).forEach(([field, value]) => {
+      const res = buddyApplyCardEdit(card, field, value);
+      if (res) { card = res.char; done.push(res.undo); }
+    });
+    if (done.length) {
+      saveCard(card);
+      ctx.addToast(`${card.name} updated · ${done.length} change${done.length === 1 ? '' : 's'}`, 'success');
+    } else {
+      ctx.addToast('Nothing changed', 'warning');
+    }
+    updateCardEntry(chatId, msgId, charId, e => {
+      const left = { ...e.fields };
+      Object.keys(fields).forEach(k => delete left[k]);
+      return { ...e, fields: left, done: [...(e.done || []), ...done] };
+    });
+    setEditProp(null);
+  };
+  const undoCard = (chatId, msgId, charId, index) => {
+    const entry = messages.find(m => m.id === msgId)?.cardEdits?.find(e => e.charId === charId);
+    const restored = buddyUndoCardEdit(charsRef.current.find(c => c.id === charId), entry?.done?.[index]);
+    if (!restored) { ctx.addToast('That field has changed since, so it was left alone', 'warning'); return; }
+    saveCard(restored);
+    ctx.addToast('Change undone', 'success');
+    updateCardEntry(chatId, msgId, charId, e => ({ ...e, done: e.done.filter((_, i) => i !== index) }));
+  };
+  const cardLabel = k => k === 'addGreetings' ? 'New Alt Greetings' : (ASSIST_EDIT_LABELS[k] || k);
+  const cardText = v => Array.isArray(v) ? v.join('\n\n') : String(v || '');
+  // Before and after as they would be on apply, so the diff is the real change.
+  const cardDiff = (card, k, v) => {
+    const res = buddyApplyCardEdit(card, k, v);
+    const base = cardText(card?.[k === 'addGreetings' ? 'alternateGreetings' : k]);
+    return { base, next: res ? cardText(res.undo.after) : base };
   };
 
   // ── Proposed edits: review as a diff, apply, or dismiss ────────
@@ -498,6 +611,16 @@ function BuddyView() {
           </div>
         </header>
 
+        {readable.length > 0 && (
+          <div className="buddy-access">
+            <span>{buddyName} can read in this chat:</span>
+            {readable.map(c => (
+              <button key={c.id} className="assist-edit-chip" onClick={() => revokeAccess(c.id)} disabled={generating}
+                title={`Stop sending ${c.name}'s card. What has already been said stays in the chat.`}>{c.name} ×</button>
+            ))}
+          </div>
+        )}
+
         {panel === 'memory' && (
           <div className="buddy-panel">
             <div className="buddy-panel-head">
@@ -571,7 +694,7 @@ function BuddyView() {
               <div className="buddy-empty-icon">◎</div>
               <div className="buddy-empty-title">{buddyName}</div>
               <div className="buddy-empty-sub">
-                Your personal assistant. It is separate from your characters, keeps its own chats, and remembers what you tell it.
+                Your personal assistant. It keeps its own chats and remembers what you tell it. Name one of your characters and it asks before reading the card.
               </div>
             </div>
           )}
@@ -613,10 +736,86 @@ function BuddyView() {
                 {m.role === 'assistant' && (isLive
                   ? <BuddyTrace thinking={think} live ms={elapsed} search={searchLive} unsupported={thinkUnsupported} />
                   : <BuddyTrace thinking={m.thinking || ''} ms={m.thinkMs || 0} search={m.search} />)}
+                {m.role === 'user' && m.ask && !isEditing && chatId && (
+                  <div className="buddy-ask">
+                    <div className="buddy-ask-text">
+                      Can I read {m.ask.length === 1 ? 'this card' : 'these cards'}? It goes to your AI model for this chat. I can suggest changes too, and nothing is saved unless you apply it.
+                    </div>
+                    {m.ask.map(id => {
+                      const card = chars.find(c => c.id === id);
+                      return (
+                        <div key={id} className="buddy-ask-row">
+                          <span className="buddy-ask-name">{card ? card.name : '(deleted character)'}</span>
+                          {card && <button className="assist-edit-chip apply" onClick={() => answerAccess(m.id, id, true)} disabled={generating}>ALLOW</button>}
+                          <button className="assist-edit-chip" onClick={() => answerAccess(m.id, id, false)} disabled={generating}>NOT NOW</button>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+                {m.role === 'assistant' && m.cardEdits && !isLive && chatId && m.cardEdits.map(entry => {
+                  const card = chars.find(c => c.id === entry.charId);
+                  const keys = Object.keys(entry.fields);
+                  return (
+                    <div key={entry.charId} className="assist-edits buddy-edits">
+                      <div className="assist-edits-head">
+                        <span className="assist-edits-title">CARD CHANGES · {card?.name || entry.name}</span>
+                        {keys.length > 1 && card && (
+                          <button className="assist-edit-chip all" onClick={() => applyCard(chatId, m.id, entry.charId, entry.fields)}>✓ APPLY ALL</button>
+                        )}
+                        {keys.length > 0 && (
+                          <button className="assist-edit-chip" onClick={() => updateCardEntry(chatId, m.id, entry.charId, e => ({ ...e, fields: {} }))}
+                            title="Discard what has not been applied">DISMISS</button>
+                        )}
+                      </div>
+                      {!card && <div className="assist-edit-draft-hint">This character no longer exists.</div>}
+                      {(entry.done || []).map((d, i) => (
+                        <div key={i} className="assist-edit-block-head">
+                          <span className="assist-edit-field">✓ {cardLabel(d.field)} saved</span>
+                          <button className="assist-edit-chip" onClick={() => undoCard(chatId, m.id, entry.charId, i)}>UNDO</button>
+                        </div>
+                      ))}
+                      {card && keys.map(k => {
+                        const v = entry.fields[k];
+                        const isList = Array.isArray(v);
+                        const openEdit = editProp && editProp.msgId === m.id && editProp.field === k && editProp.charId === entry.charId;
+                        return (
+                          <div key={k} className="assist-edit-block">
+                            <div className="assist-edit-block-head">
+                              <span className="assist-edit-field">{cardLabel(k)}</span>
+                              <button className="assist-edit-chip" onClick={() => setEditProp({ msgId: m.id, charId: entry.charId, field: k, text: cardText(v) })}
+                                title="Fix the wording yourself before applying">✎ EDIT</button>
+                              <button className="assist-edit-chip apply" onClick={() => applyCard(chatId, m.id, entry.charId, { [k]: v })}>APPLY</button>
+                            </div>
+                            {openEdit ? (
+                              <div className="assist-edit-draft">
+                                <textarea className="form-textarea" rows={5} value={editProp.text} autoFocus
+                                  onChange={e => setEditProp(p => ({ ...p, text: e.target.value }))} />
+                                <div className="assist-edit-draft-actions">
+                                  <button className="btn-primary btn-sm" onClick={() => {
+                                    const value = isList
+                                      ? editProp.text.split(/\n{2,}/).map(x => x.trim()).filter(Boolean)
+                                      : editProp.text.trim();
+                                    if (!value.length) { ctx.addToast('Nothing to apply', 'warning'); return; }
+                                    applyCard(chatId, m.id, entry.charId, { [k]: value });
+                                  }}>APPLY EDITED</button>
+                                  <button className="btn-secondary btn-sm" onClick={() => setEditProp(null)}>CANCEL</button>
+                                </div>
+                                {isList && <div className="assist-edit-draft-hint">Separate greetings with a blank line.</div>}
+                              </div>
+                            ) : (
+                              <AssistDiffView {...cardDiff(card, k, v)} />
+                            )}
+                          </div>
+                        );
+                      })}
+                    </div>
+                  );
+                })}
                 {m.role === 'assistant' && m.edits && !isLive && chatId && (
                   <div className="assist-edits buddy-edits">
                     <div className="assist-edits-head">
-                      <span className="assist-edits-title">PROPOSED EDITS · {Object.keys(m.edits).length}</span>
+                      <span className="assist-edits-title">PROPOSED EDITS TO {buddyName.toUpperCase()} · {Object.keys(m.edits).length}</span>
                       {Object.keys(m.edits).length > 1 && (
                         <button className="assist-edit-chip all" onClick={() => applyAllEdits(chatId, m.id, m.edits)}>✓ APPLY ALL</button>
                       )}
