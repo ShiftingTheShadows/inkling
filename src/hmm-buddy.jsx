@@ -8,12 +8,12 @@
 // open as diffs with APPLY / ✎ EDIT / DISMISS before anything is saved. It
 // also supports editing your own lines, retrying a reply, copy and delete.
 //
-// Characters stay out of it until you name one: Buddy then asks to read that
-// card, for that chat only (the rule is buddyTurn in hmm-utils). With access
-// he can propose changes to the card, which land only when you apply them.
+// Buddy has the whole character library (see buddyTurn in hmm-utils): he reads
+// and searches cards himself, @Name points him at one, and the changes he
+// proposes to a card land only when you apply them.
 const { useState, useEffect, useRef, useContext } = React;
 const { AppCtx, S, genId, callAI, renderMarkdown, utilitySettings, AssistDiffView,
-  buddyTurn, buddyAllowedCards, parseBuddyCardEdits, buddyApplyCardEdit, buddyUndoCardEdit,
+  buddyTurn, buddyMentionQuery, buddyMentionSuggest, parseBuddyReads, parseBuddyCardEdits, buddyApplyCardEdit, buddyUndoCardEdit,
   buddyMemoryTranscript, ASSIST_EDIT_LABELS, buddyMemoryPrompt, parseBuddyMemories, mergeBuddyMemories, buddyChatTitle,
   parseBuddyEdits, applyBuddyEdits, BUDDY_EDIT_LABELS, stripAssistEditStream,
   normalizeSearchEvent, searchEventEmpty, searchEventHasData, thinkingLabel } = window;
@@ -55,6 +55,8 @@ function BuddyTrace({ thinking = '', live = false, ms = 0, search, unsupported =
 }
 
 const BUDDY_FIELD_VALUES = { remember: 'Remember', forget: 'Forget' };
+// How many times one message may go back for more cards before answering.
+const BUDDY_READ_ROUNDS = 3;
 
 function BuddyView() {
   const ctx = useContext(AppCtx);
@@ -98,7 +100,19 @@ function BuddyView() {
   const chars = ctx.chars || [];
   const charsRef = useRef(chars);
   charsRef.current = chars;
-  const readable = buddyAllowedCards(active, chars);
+  // The @mention being typed: { start, caret, query, pick } | null.
+  const [mention, setMention] = useState(null);
+  const suggestions = mention ? buddyMentionSuggest(chars, mention.query) : [];
+  const trackMention = el => {
+    const next = buddyMentionQuery(el.value, el.selectionStart ?? el.value.length);
+    setMention(m => next && { ...next, pick: m && m.query === next.query ? m.pick : 0 });
+  };
+  const insertMention = card => {
+    const head = `${input.slice(0, mention.start)}@${card.name} `;
+    setInput(head + input.slice(mention.caret));
+    setMention(null);
+    setTimeout(() => { inputRef.current?.focus(); inputRef.current?.setSelectionRange(head.length, head.length); }, 0);
+  };
 
   useEffect(() => {
     if (endRef.current) endRef.current.scrollTop = endRef.current.scrollHeight;
@@ -170,6 +184,7 @@ function BuddyView() {
     S.setBuddyActiveChat(id);
     setEditing(null);
     setEditProp(null);
+    setMention(null);
   };
 
   const deleteChat = id => {
@@ -234,23 +249,9 @@ function BuddyView() {
   // and title on the chat.
   const runReply = async (chatId, baseMsgs) => {
     const chat = chatsRef.current.find(c => c.id === chatId);
-    const turn = buddyTurn({
-      profile: profileRef.current, chat, history: baseMsgs, chars: charsRef.current, now: new Date().toLocaleString(),
-    });
-    // A newly named character: show the request and send nothing until answered.
-    if (turn.ask.length) {
-      setEditing(null);
-      setEditProp(null);
-      updateChat(chatId, c => {
-        const messages = baseMsgs.map((m, i) => i === baseMsgs.length - 1 ? { ...m, ask: turn.ask } : m);
-        return { messages, title: (c.title && c.title !== 'New chat') ? c.title : buddyChatTitle(messages) };
-      });
-      return;
-    }
-    const history = baseMsgs.map(({ ask: _lapsed, ...m }) => m);
     const streamId = genId();
     const streamMsg = { id: streamId, role: 'assistant', content: '', timestamp: new Date().toISOString() };
-    updateChat(chatId, { messages: [...history, streamMsg] });
+    updateChat(chatId, { messages: [...baseMsgs, streamMsg] });
     const ctl = new AbortController();
     abortRef.current = ctl;
     resetTrace();
@@ -258,41 +259,68 @@ function BuddyView() {
     setGenerating(true);
     setEditing(null);
     setEditProp(null);
-    const { system, cards } = turn;
     const fake = { name: buddyName, description: '', personality: '', scenario: '', firstMessage: '', exampleDialogues: '', systemPrompt: '' };
     const baseSettings = S.settings();
     const callSettings = { ...baseSettings, webSearch: web, maxTokens: Math.max(4096, baseSettings.maxTokens || 1024) };
     let acc = '';
+    const show = content => updateChat(chatId, c => ({
+      messages: (c.messages || []).map(m => m.id === streamId ? { ...m, content } : m),
+    }), false);
     try {
-      const result = await callAI(history, fake, callSettings, partial => {
-        if (ctl.signal.aborted && !partial) return;
-        acc = partial;
-        updateChat(chatId, c => ({
-          messages: (c.messages || []).map(m => m.id === streamId ? { ...m, content: stripAssistEditStream(partial) } : m),
-        }), false);
-      }, {
-        system,
-        search: web,
-        signal: ctl.signal,
-        thinking: true,
-        throwOnError: true,
-        onThinking: (text, meta) => {
-          if (meta?.unsupported) setThinkUnsupported(true);
-          if (text) { traceRef.current.thinking = text; setThink(text); }
-        },
-        onSearch: ev => {
-          const next = normalizeSearchEvent(ev);
-          traceRef.current.search = next;
-          setSearchLive(next);
-        },
-      });
-      const finalText = acc.trim() ? acc : (typeof result === 'string' ? result.trim() : '');
+      // Buddy may open or search cards and then answer, a few times at most.
+      const library = charsRef.current;
+      const opened = [];
+      const searches = [];
+      const now = new Date().toLocaleString();
+      let turn, finalText, card;
+      for (let round = 0; ; round++) {
+        turn = buddyTurn({
+          profile: profileRef.current, chat, history: baseMsgs, chars: library,
+          opened, searches, canRead: round < BUDDY_READ_ROUNDS, now,
+        });
+        acc = '';
+        const result = await callAI(baseMsgs, fake, callSettings, partial => {
+          if (ctl.signal.aborted && !partial) return;
+          acc = partial;
+          show(stripAssistEditStream(partial));
+        }, {
+          system: turn.system,
+          search: web,
+          signal: ctl.signal,
+          thinking: true,
+          throwOnError: true,
+          onThinking: (text, meta) => {
+            if (meta?.unsupported) setThinkUnsupported(true);
+            if (text) { traceRef.current.thinking = text; setThink(text); }
+          },
+          onSearch: ev => {
+            const next = normalizeSearchEvent(ev);
+            traceRef.current.search = next;
+            setSearchLive(next);
+          },
+        });
+        finalText = acc.trim() ? acc : (typeof result === 'string' ? result.trim() : '');
+        const read = parseBuddyReads(finalText, library);
+        card = parseBuddyCardEdits(read.clean, turn.cards, library);
+        if (ctl.signal.aborted || round >= BUDDY_READ_ROUNDS) break;
+        const shown = new Set(turn.cards.map(c => c.id));
+        const more = [...read.ids, ...card.unseen].filter(id => !shown.has(id));
+        const terms = read.searches.filter(q => !searches.includes(q));
+        // A reply that is nothing but a request still needs an actual answer.
+        const empty = read.asked && !card.clean && !card.cardEdits.length;
+        if (!more.length && !terms.length && !empty) break;
+        opened.push(...read.ids, ...card.unseen);
+        searches.push(...terms);
+        show('*Looking through your characters…*');
+      }
       const stopped = ctl.signal.aborted;
-      const card = parseBuddyCardEdits(finalText, cards);
       const { clean, edits, unreadable } = parseBuddyEdits(card.clean);
       const cardEdits = card.cardEdits;
+      // Named on the reply: what was @mentioned or opened for this message.
+      const asked = [...new Set([...turn.mentioned, ...opened])];
+      const read = turn.cards.filter(c => asked.includes(c.id)).map(c => c.name);
       if (card.unreadable) ctx.addToast('A card change from that reply came through broken or cut off. Ask Buddy to send it again.', 'warning');
-      if (card.refused) ctx.addToast('Buddy tried to edit a card he has not been allowed to read, so it was ignored', 'warning');
+      if (card.refused || card.unseen.length) ctx.addToast('Buddy proposed a change to a card he had not opened, so it was ignored', 'warning');
       if (unreadable && !edits) ctx.addToast('That reply had an edit block I could not read — ask Buddy to resend just the changes', 'warning');
       // A reply that already proposes remember/forget edits owns its memory
       // changes — the user reviews and applies them. Running the background
@@ -306,14 +334,14 @@ function BuddyView() {
       };
       updateChat(chatId, c => {
         const finished = (c.messages || []).map(m => m.id === streamId
-          ? { ...m, content: body, ...(edits ? { edits } : {}), ...(cardEdits.length ? { cardEdits } : {}), ...(stopped ? { stopped: true } : {}), ...trace }
+          ? { ...m, content: body, ...(edits ? { edits } : {}), ...(cardEdits.length ? { cardEdits } : {}), ...(read.length ? { read } : {}), ...(stopped ? { stopped: true } : {}), ...trace }
           : m);
         const title = (c.title && c.title !== 'New chat') ? c.title : buddyChatTitle(finished);
-        return { title, messages: finished };
+        return { title, messages: finished, openCards: turn.keep, ...(turn.cards.length ? { cardsRead: true } : {}) };
       });
       if (body && !body.startsWith('⏹') && !hasMemoryEdits) {
-        const userOnly = !!(chat?.cardsRead || cards.length);
-        extractMemories([...history, { role: 'assistant', content: clean || body }], userOnly);
+        const userOnly = !!(chat?.cardsRead || turn.cards.length);
+        extractMemories([...baseMsgs, { role: 'assistant', content: clean || body }], userOnly);
       }
     } catch (e) {
       const aborted = e?.name === 'AbortError' || ctl.signal.aborted;
@@ -352,10 +380,10 @@ function BuddyView() {
       chatId = chat.id;
     }
     setInput('');
+    setMention(null);
     const userMsg = { id: genId(), role: 'user', content: text, timestamp: new Date().toISOString() };
     const chatNow = chatsRef.current.find(c => c.id === chatId);
-    // An unanswered access request lapses once you move on.
-    const baseMsgs = [...(chatNow?.messages || []).map(({ ask: _lapsed, ...m }) => m), userMsg];
+    const baseMsgs = [...(chatNow?.messages || []), userMsg];
     updateChat(chatId, { messages: baseMsgs });
     runReply(chatId, baseMsgs);
   };
@@ -369,16 +397,11 @@ function BuddyView() {
     if (!text) { ctx.addToast('A message cannot be empty', 'warning'); return; }
     const idx = editing.index;
     const msgs = active.messages || [];
-    // New wording is a new question: forget an earlier "not now" for it. A
-    // message still waiting on permission has no reply to keep, so SAVE sends.
-    const waiting = !!msgs[idx]?.ask;
-    const next = msgs.map((m, i) => {
-      if (i !== idx) return m;
-      const { noAccess: _n, ask: _a, ...rest } = m;
-      return { ...rest, content: text, edited: true, stopped: false, error: false };
-    });
+    const next = msgs.map((m, i) => i === idx
+      ? { ...m, content: text, edited: true, stopped: false, error: false }
+      : m);
     setEditing(null);
-    if (rerun || waiting) {
+    if (rerun) {
       const history = next.slice(0, idx + 1);
       updateChat(active.id, { messages: history });
       runReply(active.id, history);
@@ -402,22 +425,6 @@ function BuddyView() {
   const copyMsg = async text => {
     try { await navigator.clipboard.writeText(text || ''); ctx.addToast('Copied', 'success'); }
     catch { ctx.addToast('Could not copy on this device', 'error'); }
-  };
-
-  // ── Character access ───────────────────────────────────────────
-  const answerAccess = (msgId, charId, allow) => {
-    if (generating || !active) return;
-    const chatId = active.id;
-    const next = updateChat(chatId, c => allow
-      ? { charAccess: [...new Set([...(c.charAccess || []), charId])], cardsRead: true }
-      : { messages: (c.messages || []).map(m => m.id === msgId ? { ...m, noAccess: [...(m.noAccess || []), charId] } : m) });
-    const msgs = next?.messages || [];
-    // runReply asks about whoever is left, or answers once nobody is.
-    if (msgs[msgs.length - 1]?.id === msgId) runReply(chatId, msgs);
-  };
-  const revokeAccess = charId => {
-    if (generating || !active) return;
-    updateChat(active.id, c => ({ charAccess: (c.charAccess || []).filter(id => id !== charId) }));
   };
 
   // ── Proposed card changes ──────────────────────────────────────
@@ -611,15 +618,6 @@ function BuddyView() {
           </div>
         </header>
 
-        {readable.length > 0 && (
-          <div className="buddy-access">
-            <span>{buddyName} can read in this chat:</span>
-            {readable.map(c => (
-              <button key={c.id} className="assist-edit-chip" onClick={() => revokeAccess(c.id)} disabled={generating}
-                title={`Stop sending ${c.name}'s card. What has already been said stays in the chat.`}>{c.name} ×</button>
-            ))}
-          </div>
-        )}
 
         {panel === 'memory' && (
           <div className="buddy-panel">
@@ -694,7 +692,7 @@ function BuddyView() {
               <div className="buddy-empty-icon">◎</div>
               <div className="buddy-empty-title">{buddyName}</div>
               <div className="buddy-empty-sub">
-                Your personal assistant. It keeps its own chats and remembers what you tell it. Name one of your characters and it asks before reading the card.
+                Your personal assistant. It keeps its own chats and remembers what you tell it. It can read your characters, and @ points it at one.
               </div>
             </div>
           )}
@@ -736,22 +734,8 @@ function BuddyView() {
                 {m.role === 'assistant' && (isLive
                   ? <BuddyTrace thinking={think} live ms={elapsed} search={searchLive} unsupported={thinkUnsupported} />
                   : <BuddyTrace thinking={m.thinking || ''} ms={m.thinkMs || 0} search={m.search} />)}
-                {m.role === 'user' && m.ask && !isEditing && chatId && (
-                  <div className="buddy-ask">
-                    <div className="buddy-ask-text">
-                      Can I read {m.ask.length === 1 ? 'this card' : 'these cards'}? It goes to your AI model for this chat. I can suggest changes too, and nothing is saved unless you apply it.
-                    </div>
-                    {m.ask.map(id => {
-                      const card = chars.find(c => c.id === id);
-                      return (
-                        <div key={id} className="buddy-ask-row">
-                          <span className="buddy-ask-name">{card ? card.name : '(deleted character)'}</span>
-                          {card && <button className="assist-edit-chip apply" onClick={() => answerAccess(m.id, id, true)} disabled={generating}>ALLOW</button>}
-                          <button className="assist-edit-chip" onClick={() => answerAccess(m.id, id, false)} disabled={generating}>NOT NOW</button>
-                        </div>
-                      );
-                    })}
-                  </div>
+                {m.role === 'assistant' && m.read && !isLive && (
+                  <div className="buddy-read">✦ read {m.read.join(', ')}</div>
                 )}
                 {m.role === 'assistant' && m.cardEdits && !isLive && chatId && m.cardEdits.map(entry => {
                   const card = chars.find(c => c.id === entry.charId);
@@ -886,14 +870,38 @@ function BuddyView() {
         </div>
 
         <div className="buddy-composer">
+          {suggestions.length > 0 && (
+            <div className="buddy-mentions" role="listbox">
+              {suggestions.map((c, i) => (
+                <button key={c.id} role="option" aria-selected={i === mention.pick} className={i === mention.pick ? 'active' : ''}
+                  onMouseDown={e => e.preventDefault()} onClick={() => insertMention(c)}>@{c.name}</button>
+              ))}
+            </div>
+          )}
           <textarea
             ref={inputRef}
             className="msg-input"
             rows={2}
             placeholder={`Message ${buddyName}…`}
             value={input}
-            onChange={e => setInput(e.target.value)}
+            onChange={e => { setInput(e.target.value); trackMention(e.target); }}
+            onClick={e => trackMention(e.target)}
+            onBlur={() => setMention(null)}
             onKeyDown={e => {
+              if (suggestions.length) {
+                const step = e.key === 'ArrowDown' ? 1 : e.key === 'ArrowUp' ? -1 : 0;
+                if (step) {
+                  e.preventDefault();
+                  setMention(m => ({ ...m, pick: (m.pick + step + suggestions.length) % suggestions.length }));
+                  return;
+                }
+                if ((e.key === 'Enter' && !e.shiftKey) || e.key === 'Tab') {
+                  e.preventDefault();
+                  insertMention(suggestions[mention.pick] || suggestions[0]);
+                  return;
+                }
+                if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); setMention(null); return; }
+              }
               if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); send(); }
               if (e.key === 'Escape' && generating) { e.preventDefault(); stop(); }
             }}
@@ -905,7 +913,7 @@ function BuddyView() {
           )}
         </div>
         <div className="buddy-hint">
-          Enter sends · Shift+Enter newline · Esc stops a reply · edit your own lines to steer the answer{web ? ' · 🌐 web search on' : ''}
+          Enter sends · Shift+Enter newline · @ names a character · Esc stops a reply · edit your own lines to steer the answer{web ? ' · 🌐 web search on' : ''}
         </div>
       </section>
     </div>

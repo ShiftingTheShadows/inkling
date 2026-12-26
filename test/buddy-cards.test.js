@@ -1,5 +1,5 @@
-// Buddy and the user's characters: a card reaches the model only after the user
-// names the character and allows it, and edits are proposals until applied.
+// Buddy and the user's characters: he can list, search and read the whole
+// library without asking, and edits are proposals until applied.
 import fs from 'node:fs';
 import { makeRunner } from './harness.js';
 
@@ -13,60 +13,62 @@ const region = name => {
 };
 // The card helpers lean on the assist edit reader and the Buddy prompt.
 const u = new Function(`${['ASSIST-EDITS', 'BUDDY-EXPORTS', 'BUDDY-CARDS'].map(region).join('\n')}
-return { buddyMentions, buddyTurn, parseBuddyCardEdits, parseBuddyEdits, buddyApplyCardEdit, buddyUndoCardEdit, buddyMemoryTranscript };`)();
+return { buddyMentions, buddyMentionQuery, buddyMentionSuggest, buddySearchCards, parseBuddyReads, buddyTurn, parseBuddyCardEdits, parseBuddyEdits, buddyApplyCardEdit, buddyUndoCardEdit, buddyMemoryTranscript };`)();
 
 const mira = {
   id: 'c1', name: 'Mira Voss', description: 'SECRET-DESC', personality: 'SECRET-PERS', scenario: 'SECRET-SCEN',
   firstMessage: 'SECRET-FIRST', alternateGreetings: ['SECRET-ALT'], exampleDialogues: 'SECRET-EX',
   systemPrompt: 'SECRET-SYS', tags: ['SECRET-TAG'], avatar: 'data:image/png;base64,AVATARBYTES',
 };
-const fox = { id: 'c2', name: 'Fox', description: 'SECRET-FOX' };
-const redFox = { id: 'c3', name: 'Red Fox', description: 'SECRET-REDFOX' };
-const theBard = { id: 'c4', name: 'The Bard' };
+const fox = { id: 'c2', name: 'Fox', description: 'A thief. SECRET-FOX' };
+const redFox = { id: 'c3', name: 'Red Fox', description: 'SECRET-REDFOX', tags: ['vampire'] };
 const party = { id: 'g1', name: 'Party', isGroup: true };
-const chars = [mira, fox, redFox, theBard, party];
+const chars = [mira, fox, redFox, party];
 
-// ── Mentions ─────────────────────────────────────────────────────
-eq('full name, any case', u.buddyMentions('what about MIRA VOSS?', chars), ['c1']);
-eq('first name of a longer name, with possessive', u.buddyMentions("fix mira's intro", chars), ['c1']);
-eq('no match inside a word', u.buddyMentions('admiral and grim foxes', chars), []);
-eq('longest name wins', u.buddyMentions('Red Fox is moody', chars), ['c3']);
-eq('both when both are named', u.buddyMentions('Red Fox vs Fox', chars), ['c3', 'c2']);
-eq('everyday first word is not a name', u.buddyMentions('a red sky at night', chars), []);
-eq('groups have no card', u.buddyMentions('how is the Party', chars), []);
-eq('regex characters in a name', u.buddyMentions('talk to K.O. (v2) now', [{ id: 'k', name: 'K.O. (v2)' }]), ['k']);
+// ── @mentions ────────────────────────────────────────────────────
+eq('@ full name, any case', u.buddyMentions('what about @MIRA VOSS?', chars), ['c1']);
+eq('@ first name, with possessive', u.buddyMentions("fix @mira's intro", chars), ['c1']);
+eq('a plain name is not a mention', u.buddyMentions('mira voss and fox', chars), []);
+eq('longest name wins', u.buddyMentions('@Red Fox is moody', chars), ['c3']);
+eq('both when both are named', u.buddyMentions('@Red Fox vs @Fox', chars), ['c3', 'c2']);
+eq('an email address is not a mention', u.buddyMentions('me@fox.com', chars), []);
+eq('groups have no card', u.buddyMentions('@Party', chars), []);
+eq('regex characters in a name', u.buddyMentions('talk to @K.O. (v2) now', [{ id: 'k', name: 'K.O. (v2)' }]), ['k']);
 
-// ── Nothing from a card before permission ────────────────────────
-const leaks = turn => /SECRET|AVATARBYTES|Voss|c1/.test(JSON.stringify([turn.system, turn.cards]));
-const msg = { id: 'm1', role: 'user', content: 'can you check mira?' };
+eq('the word being typed', u.buddyMentionQuery('hey @mi', 7), { start: 4, caret: 7, query: 'mi' });
+eq('nothing without an @', u.buddyMentionQuery('hey mi', 6), null);
+eq('not inside an email', u.buddyMentionQuery('me@fo', 5), null);
+eq('suggests name starts first', u.buddyMentionSuggest(chars, 'fo').map(c => c.name), ['Fox', 'Red Fox']);
+eq('a bare @ lists everyone', u.buddyMentionSuggest(chars, '').map(c => c.id), ['c2', 'c1', 'c3']);
+eq('a finished mention stops suggesting', u.buddyMentionSuggest(chars, 'Fox '), []);
 
-const first = u.buddyTurn({ profile: {}, chat: {}, history: [msg], chars });
-eq('a new mention asks', first.ask, ['c1']);
-eq('and builds no prompt at all', first.system, null);
+// ── Full access ──────────────────────────────────────────────────
+const say = content => [{ role: 'user', content }];
+const small = u.buddyTurn({ profile: {}, chat: {}, history: say('hi'), chars });
+eq('a small library goes in whole, nothing asked', small.cards.map(c => c.id), ['c1', 'c2', 'c3']);
+ok('every text field is there', ['DESC', 'PERS', 'SCEN', 'FIRST', 'ALT', 'EX', 'SYS', 'TAG'].every(k => small.system.includes(`SECRET-${k}`)));
+ok('the avatar is not', !small.system.includes('AVATARBYTES'));
+ok('no characters, no library section', !/CHARACTER LIBRARY/.test(u.buddyTurn({ profile: {}, chat: {}, history: say('hi'), chars: [party] }).system));
 
-const plain = u.buddyTurn({ profile: {}, chat: {}, history: [{ role: 'user', content: 'hi' }], chars });
-ok('no mention: a prompt with no card', plain.system && !leaks(plain) && !/SECRET/.test(plain.system));
-ok('no mention: the character list is not sent', !/Mira|Fox|Bard/.test(plain.system));
+const big = [...chars, ...Array.from({ length: 20 }, (_, i) => ({ id: `b${i}`, name: `Extra ${i}`, description: 'x'.repeat(2000) }))];
+const index = u.buddyTurn({ profile: {}, chat: {}, history: say('hi'), chars: big });
+ok('a big library is indexed by name', ['Mira Voss', 'Red Fox', 'Extra 19'].every(n => index.system.includes(n)) && !index.system.includes('SECRET-DESC'));
+eq('with no card loaded yet', index.cards, []);
+const pointed = u.buddyTurn({ profile: {}, chat: {}, history: say('look at @mira'), chars: big });
+eq('@ loads the card right away', [pointed.cards.map(c => c.id), pointed.keep, pointed.mentioned], [['c1'], ['c1'], ['c1']]);
+ok('and says who is meant', /@mentioned: Mira Voss/.test(pointed.system) && pointed.system.includes('SECRET-DESC'));
+eq('opened cards stay for follow-ups', u.buddyTurn({ profile: {}, chat: { openCards: ['c1'] }, history: say('and her past?'), chars: big }).cards.map(c => c.id), ['c1']);
+eq('every card asked for at once is loaded', u.buddyTurn({ profile: {}, chat: {}, history: say('all'), chars: big, opened: big.map(c => c.id) }).cards.length, 23);
+ok('search results reach the prompt', /SEARCH RESULTS for "thief"[\s\S]*Fox \| card c2/.test(u.buddyTurn({ profile: {}, chat: {}, history: say('who steals?'), chars: big, searches: ['thief'] }).system));
 
-const refused = u.buddyTurn({ profile: {}, chat: {}, history: [{ ...msg, noAccess: ['c1'] }], chars });
-eq('not now: no second ask for that message', refused.ask, []);
-ok('not now: nothing from the card', !leaks(refused));
-ok('not now: Buddy is told not to invent', /did not let you read/.test(refused.system));
-eq('a later message asks again', u.buddyTurn({
-  profile: {}, chat: {}, chars, history: [{ ...msg, noAccess: ['c1'] }, { role: 'assistant', content: 'ok' }, { ...msg, id: 'm2' }],
-}).ask, ['c1']);
-
-const allowed = u.buddyTurn({ profile: {}, chat: { charAccess: ['c1'] }, history: [msg], chars });
-eq('allowed: no ask', allowed.ask, []);
-ok('allowed: every text field is sent', ['DESC', 'PERS', 'SCEN', 'FIRST', 'ALT', 'EX', 'SYS', 'TAG'].every(k => allowed.system.includes(`SECRET-${k}`)));
-ok('allowed: the avatar is not', !allowed.system.includes('AVATARBYTES'));
-ok('allowed: other characters stay out', !/SECRET-FOX|SECRET-REDFOX/.test(allowed.system));
-ok('allowed: stays readable without naming again', u.buddyTurn({
-  profile: {}, chat: { charAccess: ['c1'] }, history: [{ role: 'user', content: 'and her backstory?' }], chars,
-}).system.includes('SECRET-DESC'));
-
-const two = u.buddyTurn({ profile: {}, chat: { charAccess: ['c1'] }, history: [{ role: 'user', content: 'mira meets Fox' }], chars });
-eq('one allowed, one new: still sends nothing', [two.ask, two.system], [['c2'], null]);
+eq('search finds by card text', u.buddySearchCards(chars, 'vampire').map(h => h.id), ['c3']);
+eq('search needs every word', u.buddySearchCards(chars, 'thief vampire'), []);
+eq('read by id', u.parseBuddyReads('```read\n{"cards": ["c1"]}\n```', chars), { clean: '', ids: ['c1'], searches: [], asked: true });
+eq('read by name, plus a search', u.parseBuddyReads('One sec.\n```read\n{"cards": ["mira voss"], "search": "thief"}\n```', chars), { clean: 'One sec.', ids: ['c1'], searches: ['thief'], asked: true });
+eq('read all', u.parseBuddyReads('```read\n{"cards": "all"}\n```', chars).ids, ['c1', 'c2', 'c3']);
+eq('bare JSON read request', u.parseBuddyReads('{"read": ["c2"]}', chars).ids, ['c2']);
+ok('a card edit is not a read request', !u.parseBuddyReads('```card\n{"card":"c1","description":"x"}\n```', chars).asked);
+ok('unrelated JSON is left alone', !u.parseBuddyReads('```json\n{"cards": ["ace"]}\n```', chars).asked);
 
 // ── Proposed card changes ────────────────────────────────────────
 const cards = [{ id: 'c1', name: 'Mira Voss' }];
@@ -79,8 +81,9 @@ eq('prose survives', own.clean, 'Sharper now.');
 ok('a card block inside an edit fence is still a card', u.parseBuddyCardEdits('```edit\n{"card":"c1","personality":"x"}\n```', cards).cardEdits.length === 1);
 ok('bare JSON with a card key too', u.parseBuddyCardEdits('Here: {"card":"Mira Voss","scenario":"x"}', cards).cardEdits.length === 1);
 
-const sneaky = u.parseBuddyCardEdits('```card\n{"card":"c2","description":"x"}\n```', cards);
-eq('a card he cannot read is refused', [sneaky.cardEdits, sneaky.refused, sneaky.clean], [[], 1, '']);
+const blind = u.parseBuddyCardEdits('```card\n{"card":"c2","description":"x"}\n```', cards, chars);
+eq('a card he has not seen is not offered', [blind.cardEdits, blind.unseen, blind.clean], [[], ['c2'], '']);
+eq('a card that does not exist is refused', u.parseBuddyCardEdits('```card\n{"card":"zz","description":"x"}\n```', cards, chars).refused, 1);
 const cut = u.parseBuddyCardEdits('```card\n{"card":"c1","description":"half a sent"}', cards);
 eq('a cut-off block is never offered', [cut.cardEdits, cut.unreadable], [[], true]);
 
