@@ -1,6 +1,6 @@
 name: Android build
 
-# Builds an arm64 APK. Run it by hand, push a change under src-tauri/, or push a
+# Builds an arm64 APK. Run it by hand, push a change to the app, or push a
 # v* tag to also attach the APK to the GitHub Release the app updates from.
 # Signing setup is in docs/ANDROID.md; without it the APK is debug signed.
 on:
@@ -9,6 +9,9 @@ on:
     branches: [master]
     paths:
       - 'src-tauri/**'
+      # The web app is bundled inside the APK.
+      - 'src/**'
+      - 'index.html'
       - 'scripts/android-*'
       - '.github/workflows/android.yml'
     tags: ['v*']
