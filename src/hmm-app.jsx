@@ -1,6 +1,6 @@
 // hmm-app.jsx — Root App
 const { useState, useEffect, useCallback, useRef } = React;
-const { AppCtx, S, genId, GistSync, RailwaySync, CHANGELOG, providerProfile } = window;
+const { AppCtx, S, genId, GistSync, RailwaySync, CHANGELOG, providerProfile, PHONE_MQ } = window;
 const { Sidebar, WelcomeScreen, ChatView, FoldersPage, BuddyView, McpSetupModal, LocalModelsModal } = window;
 const { ToastStack, CommandPalette, SettingsModal, CharEditorModal, GroupEditorModal, ImportModal, HistoryModal, PersonasModal, SyncModal, LorebookModal, ChangelogModal, ContextInspectorModal, ShortcutSheetModal } = window;
 
@@ -49,8 +49,8 @@ function App() {
   // scroll to and flash that message.
   const [jumpTo, setJumpTo]             = useState(null);
   const [sidebarWidth, setSidebarWidth] = useState(260);
-  const [isMobile, setIsMobile] = useState(() => window.matchMedia('(max-width: 720px)').matches);
-  const [collapsed, setCollapsed]       = useState(() => window.matchMedia('(max-width: 720px)').matches);
+  const [isMobile, setIsMobile] = useState(() => window.matchMedia(PHONE_MQ).matches);
+  const [collapsed, setCollapsed]       = useState(() => window.matchMedia(PHONE_MQ).matches);
   const [personas, setPersonas]         = useState(() => S.personas());
   const [activePersonaId, setActivePersonaIdState] = useState(() => S.activePersonaId());
   const [storageFault, setStorageFault] = useState(() => S.storageHealth());
@@ -329,7 +329,7 @@ function App() {
     await S.loadChats(id);
     setCurrentChar(c); setPage(null);
     // On phones, close the drawer after picking a character
-    if (window.matchMedia('(max-width: 720px)').matches) setCollapsed(true);
+    if (window.matchMedia(PHONE_MQ).matches) setCollapsed(true);
   }, []);
 
   const exportAll = useCallback(async () => {
@@ -385,7 +385,7 @@ function App() {
 
   // Track viewport — keep isMobile in sync, auto-collapse when crossing into mobile
   useEffect(() => {
-    const mq = window.matchMedia('(max-width: 720px)');
+    const mq = window.matchMedia(PHONE_MQ);
     const onChange = e => { setIsMobile(e.matches); setCollapsed(e.matches); };
     mq.addEventListener ? mq.addEventListener('change', onChange) : mq.addListener(onChange);
     return () => { mq.removeEventListener ? mq.removeEventListener('change', onChange) : mq.removeListener(onChange); };

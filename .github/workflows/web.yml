@@ -16,3 +16,22 @@ jobs:
       - run: npm run lint
       - run: npm test
       - run: npm run build
+
+  # Real-browser check of the phone screen, both ways up. Screenshots are
+  # attached to the run.
+  phone-layout:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: npm install --no-audit --no-fund
+      - run: npx playwright install --with-deps chromium
+      - run: npm run build
+      - run: node test/phone-layout.mjs phone-shots
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: phone-screenshots
+          path: phone-shots

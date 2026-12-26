@@ -14,6 +14,7 @@ const { AppCtx, S, genId, estimateTokens, contextTokensFromMessages, modelContex
   summaryFold, summaryUndo, summaryUndoCount,
   addFact, updateFact, deleteFact,
   assistStyleFor, assistPrefsPatch,
+  PHONE_MQ,
   CHAT_WINDOW_SIZE, chatWindowStart, chatWindowGrow, chatWindowReveal } = window;
 const { CharAvatar, Textbox } = window;
 
@@ -691,6 +692,7 @@ function ChatView() {
   useEffect(() => { window.__hmmLightbox = src => setLightboxSrc(src); return () => { delete window.__hmmLightbox; }; }, []);
 
   const [showPersonaSwitcher, setShowPersonaSwitcher] = useState(false);
+  const [toolsOpen, setToolsOpen] = useState(false); // phone composer tray
   const [aiAssisting, setAiAssisting] = useState(null); // 'write'|'enhance'|'continue'|'impersonate'
   // G18: the assist is a docked sidebar now — always openable, streaming, and
   // showing its suggestion as a real diff against the draft.
@@ -2583,7 +2585,7 @@ const ASSIST_FAIL_LABELS = {
       )}
 
       {/* Input */}
-      <div className="input-area"
+      <div className={`input-area${toolsOpen ? ' tools-open' : ''}`}
         onDragOver={e => { if (e.dataTransfer?.types?.includes('Files')) e.preventDefault(); }}
         onDrop={e => { if (e.dataTransfer?.files?.length) { e.preventDefault(); addImages(e.dataTransfer.files); } }}>
         {char.isGroup && members?.length > 0 && (
@@ -2797,7 +2799,7 @@ const ASSIST_FAIL_LABELS = {
 
         <div className="input-main">
           {/* Assist buttons */}
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 3, flexShrink: 0, position: 'relative' }}>
+          <div className="assist-col" style={{ display: 'flex', flexDirection: 'column', gap: 3, flexShrink: 0, position: 'relative' }}>
             {[
               ['write',       <svg width="14" height="14" viewBox="0 0 24 24" fill="none"><path d="M12 20H21" stroke="currentColor" strokeWidth="2" strokeLinecap="round"/><path d="M16.5 3.5L20.5 7.5L9 19L4 20L5 15L16.5 3.5Z" stroke="currentColor" strokeWidth="2" strokeLinejoin="round"/></svg>,  'Write for me',  'Generate a message for you'],
               ['enhance',     <svg width="14" height="14" viewBox="0 0 24 24" fill="none"><path d="M12 3L13.5 9.5L20 11L13.5 12.5L12 19L10.5 12.5L4 11L10.5 9.5L12 3Z" stroke="currentColor" strokeWidth="1.7" strokeLinejoin="round"/></svg>, 'Enhance draft', 'Improve what you\'ve typed'],
@@ -2807,7 +2809,7 @@ const ASSIST_FAIL_LABELS = {
               <button
                 key={mode}
                 title={`${label} — ${tip}\nClick for options · Slash: /${mode.slice(0,1)} + Tab`}
-                onClick={() => { setAssistOpen(true); setAssistMode(mode); }}
+                onClick={() => { setAssistOpen(true); setAssistMode(mode); setToolsOpen(false); }}
                 disabled={!!aiAssisting || generating}
                 style={{
                   width: 36, height: 36,
@@ -2832,10 +2834,16 @@ const ASSIST_FAIL_LABELS = {
             ))}
 
           </div>
+          {/* Phones only (CSS): opens the model, format and assist rows. */}
+          <button
+            type="button" className="composer-tools-btn" aria-expanded={toolsOpen}
+            title={toolsOpen ? 'Hide tools' : 'Show tools'}
+            onClick={() => setToolsOpen(v => !v)}
+          >{toolsOpen ? '×' : '+'}</button>
           <div className="input-wrap">
             <textarea
               ref={inputRef} className="msg-input" rows={1}
-              placeholder={`Message ${char.name}... (Ctrl+Enter to send)`}
+              placeholder={window.matchMedia(PHONE_MQ).matches ? 'Message…' : window.matchMedia('(pointer: coarse)').matches ? `Message ${char.name}...` : `Message ${char.name}... (Ctrl+Enter to send)`}
               value={inputVal} onChange={handleInputChange}
               onPaste={e => {
                 const files = Array.from(e.clipboardData?.files || []);

@@ -909,6 +909,10 @@ const genId = () => Math.random().toString(36).slice(2, 9) + Date.now().toString
 // applied on top of each call site's base size (sidebar list, message row,
 // chat header). Legacy small/medium/large presets map to a scale for
 // settings saved before the slider replaced them.
+// A phone, held either way: narrow, or a short touch screen. index.html's CSS
+// uses the same query.
+const PHONE_MQ = '(max-width: 720px), (max-height: 520px) and (pointer: coarse)';
+
 const AVATAR_SIZE_PRESET = { small: 0.75, medium: 1, large: 1.3 };
 const avatarPx = (settings, base) => {
   const scale = typeof settings?.avatarScale === 'number' ? settings.avatarScale : (AVATAR_SIZE_PRESET[settings?.avatarSize] || 1);
@@ -5623,6 +5627,7 @@ function partialJsonFields(buffer) {
 /* PARTIAL-JSON-END */
 
 Object.assign(window, {
+  PHONE_MQ,
   AppCtx, S, genId, estimateTokens, compressImage, uploadImage, CHANGELOG,
   formatTime, formatDate, renderMarkdown, renderChatMarkdown,
   charBg, charFg, buildSystemPrompt, substituteMacros, callAI, avatarPx,
