@@ -37,7 +37,7 @@ ok('the continue path resolves the last line\'s member', /groupContinueSpeaker\(
 ok('a group continuation uses the member system prompt', /groupSystem\(speaker, before\)/.test(chat));
 ok('group history keeps the speakers apart', /groupApiMsgs\(before\)/.test(chat));
 ok('the continuation is attributed to the member by name', /continuing your previous message as \$\{speaker\.name\}/.test(chat));
-ok('a non-group continuation still uses the character', /buildSystemPrompt\(char, settings\)/.test(chat));
+ok('a non-group continuation still uses the character', /buildSystemPrompt\(char, settings, through\)/.test(chat));
 ok('a speaker-less message is refused instead of misattributed', /Only a member.s message can be continued in a group/.test(chat));
 ok('the helper is exported for the app', /groupContinueSpeaker,/.test(utils));
 ok('the changelog records group continuations', /Continue in a group scene now speaks as the member who wrote the line/.test(utils));

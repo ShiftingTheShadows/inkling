@@ -9,6 +9,7 @@ const { AppCtx, S, genId, charBg, charFg, GistSync, RailwaySync,
   avatarCropZoom, avatarCropClamp, avatarCropCentered, AVATAR_CROP_MIN_ZOOM, AVATAR_CROP_MAX_ZOOM } = window;
 // FIELD-GEN region: one field written from the rest of the card.
 const { fieldGenSpec, fieldGenIsImprove, fieldGenPrompt, fieldGenClean } = window;
+const { charGenRules, charGenRequest, CHAR_GEN_QUOTES, assistStyleFor: styleFor } = window;
 // ASSIST-EDITS region: the tolerant edit-block reader and the greeting merge.
 const { parseAssistEdits, stripAssistEditStream, mergeGreetings, dedupeGreetings, ASSIST_EDIT_LABELS } = window;
 // AI-TRACE region: reasoning deltas and search activity, read the same way for
@@ -83,79 +84,49 @@ const PROVIDER_PRESETS = [
   ['ollama', 'Ollama (local)', 'http://localhost:11434', 'llama3.2:3b'],
 ];
 
-// Robust JSON extraction — handles markdown fences, prose wrappers, balanced-brace scan, and light repair
+// The biggest complete JSON object in a reply (hmm-utils does the tolerant read).
 function robustParseJSON(text) {
-  if (!text) return null;
-  let t = String(text).trim();
-  // Strip markdown code fences (with or without 'json' language tag)
-  t = t.replace(/^```(?:json|javascript|js)?\s*\n?/i, '').replace(/\n?\s*```\s*$/i, '');
-  // Direct attempt
-  try { return JSON.parse(t); } catch {}
-  // Find the first balanced {...} block (respecting strings/escapes)
-  const start = t.indexOf('{');
-  if (start === -1) return null;
-  let depth = 0, inStr = false, esc = false, end = -1;
-  for (let i = start; i < t.length; i++) {
-    const ch = t[i];
-    if (esc) { esc = false; continue; }
-    if (ch === '\\') { esc = true; continue; }
-    if (ch === '"') inStr = !inStr;
-    else if (!inStr && ch === '{') depth++;
-    else if (!inStr && ch === '}') { depth--; if (depth === 0) { end = i; break; } }
-  }
-  if (end === -1) return null;
-  let block = t.slice(start, end + 1);
-  try { return JSON.parse(block); } catch {}
-  // Light repair: smart quotes → ascii, trailing commas, unescaped newlines inside strings
-  try {
-    const repaired = block
-      .replace(/[\u201c\u201d]/g, '"')
-      .replace(/[\u2018\u2019]/g, "'")
-      .replace(/,\s*([}\]])/g, '$1');
-    return JSON.parse(repaired);
-  } catch {}
-  // Harder repair: replace literal newlines inside string values with \n escapes
-  try {
-    let s = block.replace(/[\u201c\u201d]/g, '"').replace(/[\u2018\u2019]/g, "'").replace(/,\s*([}\]])/g, '$1');
-    let out = '', inStr2 = false, esc2 = false;
-    for (let i = 0; i < s.length; i++) {
-      const c = s[i];
-      if (esc2) { out += c; esc2 = false; continue; }
-      if (c === '\\') { out += c; esc2 = true; continue; }
-      if (c === '"') inStr2 = !inStr2;
-      if (inStr2 && c === '\n') { out += '\\n'; continue; }
-      if (inStr2 && c === '\r') { out += '\\r'; continue; }
-      if (inStr2 && c === '\t') { out += '\\t'; continue; }
-      out += c;
-    }
-    return JSON.parse(out);
-  } catch {}
-  return null;
+  const whole = window.looseJsonObjects(text).filter(o => !o.truncated);
+  whole.sort((x, y) => (y.end - y.start) - (x.end - x.start));
+  return whole[0]?.value || null;
 }
 
 // Shared structured-generation helper for the AI assists.
 // Runs callAI in structured mode (clean system prompt, JSON response_format,
 // no roleplay scaffolding) and retries with stricter instructions on parse failure.
 // `content` optionally wraps the user text (e.g. to attach a reference image).
-async function generateJSON({ system, userText, settings: chatSettings, validate, content, signal, onChunk, onThinking, onSearch, thinking }) {
+async function generateJSON({ system, userText, settings: chatSettings, validate, content, signal, onChunk, onThinking, onSearch, thinking, onTruncated }) {
   // A7: character generation is a good candidate for the cheaper utility model.
   const settings = (window.utilitySettings || (s => s))(chatSettings);
   let parsed = null, lastResult = '', lastErr = null;
+  // A reply cut off by the token limit keeps its finished fields as a last
+  // resort, and the next attempt gets more room instead of the same ceiling.
+  let salvage = null, cutOff = false;
   const genChar = { name: 'Generator', description: '', personality: '', scenario: '', firstMessage: '', exampleDialogues: '', systemPrompt: '' };
   for (let attempt = 0; attempt < 3; attempt++) {
     try {
+      const why = cutOff ? 'was cut off before the JSON closed. Send the whole object again' : 'could not be parsed as JSON';
       const txt = attempt === 0
         ? userText
-        : `${userText}\n\n[ATTEMPT ${attempt + 1} — your previous response could not be parsed as JSON. Output ONLY a single valid JSON object starting with { and ending with }. No markdown, no prose, no code fences.]`;
+        : `${userText}\n\n[ATTEMPT ${attempt + 1} — your previous response ${why}. Output ONLY a single valid JSON object starting with { and ending with }, with straight double quotes inside values escaped. No markdown, no prose, no code fences.]`;
+      const roomy = cutOff ? { maxTokens: Math.max(8192, (settings.maxTokens || 1024) * 2) } : {};
       const result = await callAI(
         [{ role: 'user', content: content ? content(txt) : txt }],
         genChar,
-        { ...settings, temperature: attempt === 0 ? (settings._genTemp ?? 0.8) : 0.4 },
+        { ...settings, ...roomy, temperature: attempt === 0 ? (settings._genTemp ?? 0.8) : 0.4 },
         onChunk || null,
-        { structured: true, system, search: !!settings.webSearch, signal, onThinking, onSearch, thinking: !!thinking, throwOnError: true },
+        { structured: true, system, search: !!settings.webSearch, signal, onThinking, onSearch, thinking: !!thinking, throwOnError: true, onFinish: f => { cutOff = cutOff || f.truncated; } },
       );
       lastResult = result;
       parsed = robustParseJSON(result);
+      if (!parsed) {
+        const partial = window.looseJsonObjects(result).find(o => o.truncated);
+        if (partial) {
+          cutOff = true;
+          if (!validate || validate(partial.value)) salvage = partial.value;
+          lastErr = new Error('The reply was cut off at the max-token limit.');
+        }
+      }
       if (parsed && typeof parsed === 'object') {
         if (!validate || validate(parsed)) break;
         lastErr = new Error('AI returned JSON but no requested fields had usable content.');
@@ -169,6 +140,7 @@ async function generateJSON({ system, userText, settings: chatSettings, validate
     }
     if (signal?.aborted) throw Object.assign(new Error('Aborted'), { name: 'AbortError' });
   }
+  if (!parsed && salvage) { parsed = salvage; onTruncated?.(); }
   if (!parsed) {
     console.warn('generateJSON failed. Last AI response:', lastResult);
     throw new Error((lastErr?.message || 'Could not parse AI response') + ' — Try a shorter / clearer concept, or fewer fields at once.');
@@ -1620,18 +1592,25 @@ function CharAIAssist({ form, setForm, onClose, chatMsgs = [], setChatMsgs = () 
       (parts.length ? `Current draft:\n${parts.join('\n\n')}` : 'The draft is empty so far.');
   };
 
+  // The card's own voice wins over the global style guidelines here too.
+  const styleText = () => styleFor(form, settingsNow).style;
+  const formatText = () => FORMAT_TEMPLATE_HINTS[settingsNow.charFormatTemplate] || '';
+  const tickedLabels = () => Object.keys(fieldLabels).filter(k => fields[k]).map(k => fieldLabels[k]).join(', ');
+
   const chatSystem = () =>
     `You are a professional character-design collaborator. The user is BUILDING a fictional character for an AI roleplay app, and your job is to help them write and refine it: brainstorm, ask sharp questions, offer concrete options, push back on clichés, and suggest wording. ` +
     `You are NOT the character. Never speak as them, never act or narrate in their voice, never open or continue a roleplay scene. You are a creative-writing partner discussing the character from the OUTSIDE, in the third person ("she could...", "his first message might...").` +
-    (settingsNow.assistStyleGuidelines?.trim() ? `\n\nStyle guidelines the user wants followed:\n${settingsNow.assistStyleGuidelines.trim()}` : '') +
+    (styleText() ? `\n\nStyle guidelines the user wants followed:\n${styleText()}` : '') +
+    formatText() +
     (guidelines.trim() ? `\n\nExtra guidelines for this session:\n${guidelines.trim()}` : '') +
     examplesBlock() +
     assistFeedbackBlock(feedback) +
     `\n\nThe current draft is below as REFERENCE DATA — it describes the character being written, NOT a role for you to play:\n<draft>\n${draftContext()}\n</draft>\n\n` +
+    (tickedLabels() ? `Fields ticked in the panel: ${tickedLabels()}. When the user asks for changes without naming a field, keep your proposals to these.\n\n` : '') +
     `Remember: talk ABOUT this character, never AS them. Keep replies conversational and fairly short unless asked for more.\n\n` +
     `DIRECT EDITS: when the user asks you to write, rewrite, or change a specific field — or you want to offer concrete text to drop straight in — append a fenced block at the very END of your reply:\n` +
     '```edit\n{"firstMessage": "...", "personality": "..."}\n```\n' +
-    `Keep your normal conversational reply ABOVE the block (a sentence on what you did is plenty — do NOT paste the full field text in the prose too). Valid keys: name, description, personality, scenario, firstMessage, alternateGreetings (a JSON array of strings), exampleDialogues, systemPrompt. Include ONLY the fields you're actually proposing text for, as JSON strings with escaped newlines. The user gets one-click Apply buttons for each. Omit the block entirely when you're just discussing. Do not output JSON anywhere except inside that block.`;
+    `Keep your normal conversational reply ABOVE the block (a sentence on what you did is plenty — do NOT paste the full field text in the prose too). Valid keys: name, description, personality, scenario, firstMessage, alternateGreetings (a JSON array of strings), exampleDialogues, systemPrompt. Include ONLY the fields you're actually proposing text for, as JSON strings with escaped newlines. ${CHAR_GEN_QUOTES} The user gets one-click Apply buttons for each. Omit the block entirely when you're just discussing. Do not output JSON anywhere except inside that block.`;
 
   // One turn list in, one streamed reply out — the composer, an edited message
   // and a retry all use this, so stop, errors and persistence behave the same.
@@ -1644,6 +1623,7 @@ function CharAIAssist({ form, setForm, onClose, chatMsgs = [], setChatMsgs = () 
     resetTrace();
     const signal = beginAbort();
     let acc = '';
+    let cutOff = false;
     try {
       const result = await callAI(
         assistTurnsForAI(base),
@@ -1661,7 +1641,8 @@ function CharAIAssist({ form, setForm, onClose, chatMsgs = [], setChatMsgs = () 
           setChatMsgs(prev => { const n = [...prev]; n[n.length - 1] = { role: 'assistant', content: stripStreamingFence(partial) }; return n; });
         },
         {
-          system: chatSystem(), search: chatWeb, signal, thinking: true, throwOnError: true,
+          system: chatSystem(), plain: true, search: chatWeb, signal, thinking: true, throwOnError: true,
+          onFinish: f => { cutOff = f.truncated; },
           onThinking: (text, meta) => {
             if (meta?.unsupported) setThinkUnsupported(true);
             if (text) { thinkRef.current = text; setThink(text); }
@@ -1676,8 +1657,9 @@ function CharAIAssist({ form, setForm, onClose, chatMsgs = [], setChatMsgs = () 
       // Non-streaming providers never call onChunk — fall back to the return.
       const finalText = acc.trim() ? acc : (typeof result === 'string' ? result.trim() : '');
       const stopped = signal.aborted;
-      const { clean, edits, unreadable } = parseAssistEdits(finalText);
-      if (unreadable && !edits) ctx.addToast('That reply had an edit block I could not read — tell the assistant to resend just the fields', 'warning');
+      const { clean, edits, unreadable, truncated } = parseAssistEdits(finalText);
+      if (truncated || cutOff) ctx.addToast(`The reply was cut off at the max-token limit${edits ? ' — only finished fields are offered' : ''}. Ask for fewer fields at once.`, 'warning');
+      else if (unreadable && !edits) ctx.addToast('That reply had an edit block I could not read — tell the assistant to resend just the fields', 'warning');
       const body = clean || (stopped ? '⏹ Stopped before anything came back.' : '(no response — try again)');
       const done = [...base, { role: 'assistant', content: body, ...(edits ? { edits } : {}), ...(stopped ? { stopped: true } : {}), ...traceNow() }];
       setChatMsgs(done); persistChat(done);
@@ -1804,20 +1786,22 @@ function CharAIAssist({ form, setForm, onClose, chatMsgs = [], setChatMsgs = () 
     try {
       const convo = chatMsgs.map(m => {
         const n = m.role === 'user' ? assistImageList(m.images).length : 0;
-        return `${m.role === 'user' ? 'USER' : 'ASSISTANT'}: ${m.content}${n ? `\n[attached ${n} image${n === 1 ? '' : 's'}]` : ''}`;
+        const proposed = m.edits ? `\n[proposed: ${JSON.stringify(m.edits)}]` : '';
+        return `${m.role === 'user' ? 'USER' : 'ASSISTANT'}: ${m.content}${proposed}${n ? `\n[attached ${n} image${n === 1 ? '' : 's'}]` : ''}`;
       }).join('\n\n');
       // The newest chat pictures ride along, so appearance drawn from an image
       // survives into the fields.
       const pics = assistTurnsForAI(chatMsgs).flatMap(t => Array.isArray(t.content) ? t.content.filter(b => b.type === 'image') : []);
-      const sys = `You are turning a character-design conversation into finished character fields for AI roleplay.${settingsNow.assistStyleGuidelines?.trim() ? `\n\nStyle guidelines:\n${settingsNow.assistStyleGuidelines.trim()}` : ''}${FORMAT_TEMPLATE_HINTS[settingsNow.charFormatTemplate] || ''}${examplesBlock()}${assistFeedbackBlock(feedback)}
+      const pullSystem = `You are turning a character-design conversation into finished character fields for AI roleplay.${styleText() ? `\n\nStyle guidelines:\n${styleText()}` : ''}${formatText()}${guidelines.trim() ? `\n\nGuidelines to follow:\n${guidelines.trim()}` : ''}${examplesBlock()}${assistFeedbackBlock(feedback)}
 
 Return ONLY valid JSON with these fields:
 ${selectedFields.map(f => ARRAY_FIELDS.has(f) ? `"${f}": ["...", "..."]` : `"${f}": "..."`).join(',\n')}
 
-Base every field on what the conversation established. Where the conversation is thin, make tasteful choices consistent with it. Every value is a JSON string EXCEPT alternateGreetings, which is a JSON array of strings. No markdown, no prose outside the JSON.`;
-      const userText = `Here is the full design conversation:\n\n${convo}\n\nName: ${form.name || '(unnamed)'}\n\nProduce the requested fields as JSON.`;
+Base every field on what the conversation established, on top of the current draft: keep what the draft says unless the conversation changed it. Where both are thin, make tasteful choices consistent with them. Every value is a JSON string EXCEPT alternateGreetings, which is a JSON array of strings. ${CHAR_GEN_QUOTES} No markdown, no prose outside the JSON.`;
+      const pullText = `Here is the full design conversation:\n\n${convo}\n\n${draftContext()}\n\nProduce the requested fields as JSON.`;
       const parsed = await generateJSON({
-        system: sys, userText, settings: { ...settingsNow, _genTemp: 0.6 },
+        system: pullSystem, userText: pullText, settings: { ...settingsNow, _genTemp: 0.6 },
+        onTruncated: warnCutOff,
         content: pics.length ? txt => [...pics, { type: 'text', text: txt }] : undefined,
         signal: abortRef.current?.signal,
         validate: p => selectedFields.some(f => ARRAY_FIELDS.has(f) ? (Array.isArray(p[f]) && p[f].length) : (typeof p[f] === 'string' && p[f].trim())),
@@ -1900,51 +1884,35 @@ Base every field on what the conversation established. Where the conversation is
     return String(val ?? '').trim();
   };
 
-  const generateFields = async (selectedFields, context = null) => {
-    const existing = selectedFields
-      .map(f => { const v = fieldValText(f, form[f]); return v ? `${fieldLabels[f]}:\n${v}` : null; })
-      .filter(Boolean).join('\n\n');
-    const isImprove = !!existing;
+  const warnCutOff = () => ctx.addToast('The reply was cut off at the max-token limit — some fields are missing. Generate fewer at once.', 'warning');
 
-    const sysMsg = `You are a creative character designer for AI roleplay. Generate character details in JSON format.${settingsNow.assistStyleGuidelines?.trim() ? `\n\nStyle guidelines to follow:\n${settingsNow.assistStyleGuidelines.trim()}` : ''}${FORMAT_TEMPLATE_HINTS[settingsNow.charFormatTemplate] || ''}${guidelines ? `\n\nGuidelines to follow:\n${guidelines}` : ''}${examplesBlock()}${assistFeedbackBlock(feedback)}${refImages.length ? `\n\n${refImages.length === 1 ? 'A reference image is attached' : `${refImages.length} reference images are attached`} — base the character's physical appearance and vibe on what you see ${refImages.length === 1 ? 'in it' : 'in them (treat them as the same character seen from different angles or moments, unless the user says otherwise)'}.` : ''}
+  const generateFields = async (selectedFields, context = null) => {
+    // Every filled field is shown to the model: ticked ones to edit, the rest
+    // (and fields just generated) as reference.
+    const texts = {};
+    Object.keys(fieldLabels).forEach(f => {
+      texts[f] = fieldValText(f, selectedFields.includes(f) || !context?.[f] ? form[f] : context[f]);
+    });
+    const req = charGenRequest({ name: form.name, request: prompt, selected: selectedFields, texts, labels: fieldLabels });
+    const isImprove = req.improve;
+
+    const sysMsg = `You are a creative character designer for AI roleplay. Generate character details in JSON format.${styleText() ? `\n\nStyle guidelines to follow:\n${styleText()}` : ''}${formatText()}${guidelines ? `\n\nGuidelines to follow:\n${guidelines}` : ''}${examplesBlock()}${assistFeedbackBlock(feedback)}${refImages.length ? `\n\n${refImages.length === 1 ? 'A reference image is attached' : `${refImages.length} reference images are attached`} — base the character's physical appearance and vibe on what you see ${refImages.length === 1 ? 'in it' : 'in them (treat them as the same character seen from different angles or moments, unless the user says otherwise)'}.` : ''}
 
 Return ONLY valid JSON with these fields (only include requested ones):
 ${selectedFields.map(f => ARRAY_FIELDS.has(f) ? `"${f}": ["...", "..."]` : `"${f}": "..."`).join(',\n')}
 
 Rules:
-- description: physical appearance, background, history (2-4 sentences)
-- personality: traits, mannerisms, quirks, speech patterns (2-3 sentences)
-- scenario: current situation/setting the character is in (1-2 sentences)
-- firstMessage: how the character opens the conversation — vivid, in-character, engaging (2-4 sentences, use *asterisks* for actions)
-- alternateGreetings: a JSON ARRAY of 2-3 alternative opening messages, each a DISTINCT tone or scenario from the first message and from each other (e.g. a softer one, a tense one, a different setting) — same craft as firstMessage (2-4 sentences, *asterisks* for actions). Do NOT repeat the first message.
-- exampleDialogues: 3-4 exchanges showing speech patterns, use {{user}} and {{char}}
-- systemPrompt: additional instructions for the AI when playing this character
+${charGenRules(selectedFields)}
 
 Be creative, specific, and avoid clichés. Make the character feel real and three-dimensional.
 
 CRITICAL OUTPUT RULES:
 - Return ONLY raw JSON, no markdown fences, no commentary before or after.
-- Every field value must be a JSON string with properly escaped quotes and newlines (\\n), EXCEPT alternateGreetings, which must be a JSON array of strings.
+- Every field value must be a JSON string, EXCEPT alternateGreetings, which must be a JSON array of strings.
+- ${CHAR_GEN_QUOTES}
 - For exampleDialogues, write {{user}} and {{char}} literally inside the string — they are fine inside JSON string values.`;
 
-    const contextTxt = context && Object.keys(context).length
-      ? `\n\nAlready-generated fields (write the requested field to fit these — do NOT return them):\n${Object.entries(context).map(([k, v]) => `${fieldLabels[k] || k}: ${fieldValText(k, v)}`).join('\n')}`
-      : '';
-    const baseUserText = (isImprove
-      ? `Character name: ${form.name || 'Unknown'}
-
-Existing content:
-${existing}
-
-Requested change: ${prompt || '(no specific request — polish the writing while keeping every detail)'}
-
-EDIT RULES — this is an edit, not a rewrite:
-- Make ONLY the changes the request requires. Everything the request does not touch must be preserved word-for-word.
-- Do not rephrase, embellish, trim, or reorganize untouched sentences.
-- If the request is broad (e.g. "make it more vivid"), rewrite the style as needed but keep every established fact and detail intact.
-- Return the COMPLETE updated field values as JSON (full text, with the edit applied).`
-      : `Character name: ${form.name || 'Unknown'}\n\nUser's concept: ${prompt || '(base it on the attached image)'}\n\nGenerate the selected fields for this character. Return JSON only.`)
-      + contextTxt;
+    const baseUserText = req.text;
 
     // Edits run cooler — high temperature invites rewriting untouched content
     const callSettings = { ...settingsNow, webSearch: webSearchActive, _genTemp: isImprove ? 0.4 : 0.8 };
@@ -1967,6 +1935,7 @@ EDIT RULES — this is an edit, not a rewrite:
       content: buildContent,
       signal: abortRef.current?.signal,
       onChunk: text => setStreamFields(partialJsonFields(text)),
+      onTruncated: warnCutOff,
       thinking: true,
       onThinking: (text, meta) => {
         if (meta?.unsupported) setGenUnsupported(true);
@@ -2035,7 +2004,12 @@ EDIT RULES — this is an edit, not a rewrite:
         { name: 'Auditor', description: '', personality: '', scenario: '', firstMessage: '', exampleDialogues: '', systemPrompt: '' },
         utilitySettings({ ...settingsNow, temperature: 0.3 }), null,
         { structured: true, system, signal: abortRef.current?.signal, throwOnError: true });
-      setAudit({ busy: false, error: '', findings: normalizeAuditFindings(out) });
+      // A raw newline or bare quote in a fix used to read as "no findings".
+      const repaired = robustParseJSON(out);
+      let findings = normalizeAuditFindings(out);
+      if (!findings.length && repaired) findings = normalizeAuditFindings(repaired);
+      if (!findings.length && !repaired) throw new Error('The audit reply was not readable JSON — run it again.');
+      setAudit({ busy: false, error: '', findings });
     } catch (e) {
       if (isAbort(e)) setAudit(a => ({ ...a, busy: false }));
       else {
@@ -2957,7 +2931,7 @@ function CharEditorModal({ editId, onClose }) {
     if (!spec || genField) return;
     const settings = S.settings();
     const { system, user, improve } = fieldGenPrompt(key, form, {
-      style: settings.assistStyleGuidelines,
+      style: styleFor(form, settings).style,
       formatHints: FORMAT_TEMPLATE_HINTS[settings.charFormatTemplate] || '',
     });
     genAbort.current?.abort();

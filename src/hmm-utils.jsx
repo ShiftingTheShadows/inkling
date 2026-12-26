@@ -725,6 +725,14 @@ const S = {
 // fine) whenever entries are added so returning users get an auto-popup.
 const CHANGELOG = [
   {
+    version: '2026-12-26',
+    date: 'Dec 26, 2026',
+    items: [
+      'Fixed: the assist follows what you select. TRY AGAIN and the slash commands now use the LENGTH, TONE and direction showing in the panel, a tone is no longer argued with by the default prompt, opening the panel no longer wipes your direction, and CONTINUE is shown the line it is continuing. In the character editor, only ticked fields are written (empty ones included), and PULL INTO FIELDS sees your guidelines, the draft and the text the chat proposed.',
+      'Fixed: far fewer broken JSON replies in the character assist. Quote marks in dialogue, curly quotes and raw line breaks are read correctly, roleplay stop sequences and penalties are no longer sent with assist requests, a thinking model keeps its full answer budget, and a reply cut off by the token limit keeps its finished fields and says so.',
+    ],
+  },
+  {
     version: '2026-12-25',
     date: 'Dec 25, 2026',
     items: [
@@ -2007,6 +2015,13 @@ async function callAI(messages, char, settings, onChunk, opts = {}) {
   // but a utility call (assist, summary) must throw — an error paragraph placed
   // in the suggestion slot reads as if the model had written it.
   const throwOnError = !!opts.throwOnError;
+  // A JSON or assist call is not a roleplay turn: stop sequences cut it off
+  // mid-object and repetition penalties punish the quotes and braces it needs.
+  const plain = structured || !!opts.plain;
+  const visible = t => (plain ? stripInlineReasoning(t) : t);
+  let truncated = false; // the reply hit the token limit
+  let streamError = '';  // an error sent inside a 200 stream
+  const finish = () => opts.onFinish?.({ truncated });
   const system = opts.system != null ? opts.system : buildSystemPrompt(char, resolvedSettings, messages);
 
   // Web search runs for normal chat turns by default; utility calls that bring
@@ -2109,6 +2124,7 @@ async function callAI(messages, char, settings, onChunk, opts = {}) {
         stream: !!onChunk,
         ...generationExtras(resolvedSettings),
       };
+      if (plain) { delete body.stop; delete body.presence_penalty; delete body.frequency_penalty; }
       // Ask OpenAI-compatible servers to end the stream with real token counts.
       // Endpoints that reject the field are retried without it below.
       if (onChunk) body.stream_options = { include_usage: true };
@@ -2183,13 +2199,15 @@ async function callAI(messages, char, settings, onChunk, opts = {}) {
                 if (!trimmed || trimmed === '[DONE]') continue;
                 try {
                   const chunk = JSON.parse(trimmed);
+                  if (chunk.error) streamError = chunk.error.message || String(chunk.error);
+                  if (chunk.choices?.[0]?.finish_reason === 'length') truncated = true;
                   // Final frame (include_usage) has no choices, only usage.
                   const u = parseOpenAIUsage(chunk.usage);
                   if (u) usage = u;
                   const delta = chunk.choices?.[0]?.delta;
                   const reasoning = reasoningFromOpenAIChunk(chunk);
                   if (reasoning) { thinkingText += reasoning; emitThinking(); }
-                  if (delta?.content) { text += delta.content; shown = prefix + text; onChunk(shown, false, usage); }
+                  if (delta?.content) { text += delta.content; shown = prefix + visible(text); onChunk(shown, false, usage); }
                   takeAnnotations(delta?.annotations);
                   for (const tc of delta?.tool_calls || []) {
                     const c = calls[tc.index ?? 0] || (calls[tc.index ?? 0] = { id: '', name: '', raw: '' });
@@ -2204,8 +2222,10 @@ async function callAI(messages, char, settings, onChunk, opts = {}) {
             // User pressed stop mid-stream — keep what was generated so far
             if (err.name !== 'AbortError') throw err;
           }
+          if (streamError && !text) throw new Error(streamError);
         } else {
           const j = await resp.json();
+          if (j.choices?.[0]?.finish_reason === 'length') truncated = true;
           usage = parseOpenAIUsage(j.usage) || usage;
           const msg = j.choices?.[0]?.message;
           const reasoning = reasoningFromOpenAIChunk(j);
@@ -2213,7 +2233,7 @@ async function callAI(messages, char, settings, onChunk, opts = {}) {
           text = msg?.content || '';
           takeAnnotations(msg?.annotations);
           (msg?.tool_calls || []).forEach(tc => calls.push({ id: tc.id, name: tc.function?.name || '', raw: tc.function?.arguments || '' }));
-          if (text) shown = prefix + text;
+          if (text) shown = prefix + visible(text);
         }
 
         const live = calls.filter(c => c && c.name);
@@ -2235,6 +2255,7 @@ async function callAI(messages, char, settings, onChunk, opts = {}) {
       }
 
       if (searchOn) emitSearch(false);
+      finish();
       if (onChunk) { onChunk(shown, true, usage); return shown; }
       result = shown;
     } catch(e) {
@@ -2268,13 +2289,10 @@ async function callAI(messages, char, settings, onChunk, opts = {}) {
       if (anthMsgs[0]?.role === 'assistant') anthMsgs.unshift({ role: 'user', content: '[Begin roleplay]' });
 
       const baseOut = structured ? Math.max(4096, resolvedSettings.maxTokens || 1024) : (resolvedSettings.maxTokens || 1024);
-      // Thinking tokens come out of the same budget as the answer. A structured
-      // call keeps its full JSON room on top of the reasoning budget, so a
-      // multi-field generation cannot truncate halfway through the object.
-      const maxOut = structured && opts.thinking ? Math.max(baseOut, 4096 + 2048) : baseOut;
-      // Ask for extended thinking only when the caller wants the trace AND the
-      // token budget can afford it (thinking needs >= 1024 tokens of its own).
-      let thinkBudget = opts.thinking ? thinkingBudget(maxOut) : 0;
+      // Thinking tokens count against max_tokens, so the reasoning budget is
+      // added on top of the answer's room. Carved out of it, a 4096 reply had
+      // 2048 left and its edit block was cut in half.
+      let thinkBudget = opts.thinking ? thinkingBudget(baseOut + 2048) : 0;
       let thinkReportedEmpty = false;
       const anthropicBody = () => ({
         apiKey: resolvedSettings.apiKey,
@@ -2291,8 +2309,8 @@ async function callAI(messages, char, settings, onChunk, opts = {}) {
         ...(thinkBudget
           ? { thinking: { type: 'enabled', budget_tokens: thinkBudget } }
           : { topP: resolvedSettings.topP, topK: resolvedSettings.topK, temperature: resolvedSettings.temperature }),
-        stopSequences: generationExtras(resolvedSettings).stop,
-        maxTokens: maxOut,
+        stopSequences: plain ? undefined : generationExtras(resolvedSettings).stop,
+        maxTokens: baseOut + thinkBudget,
         stream: !!onChunk,
         webSearch: searchOn ? { maxUses: WebSearch.maxUses(resolvedSettings) } : undefined,
       });
@@ -2322,6 +2340,7 @@ async function callAI(messages, char, settings, onChunk, opts = {}) {
           let partial = '';
           let buffer = '';
           const toolJson = {}; // block index -> accumulating server-tool input JSON
+          let searched = false; // a lookup sits between this text and the last
           try {
             while (true) {
               const { done, value } = await reader.read();
@@ -2335,10 +2354,14 @@ async function callAI(messages, char, settings, onChunk, opts = {}) {
                   const j = JSON.parse(line.slice(5).trim());
                   if (j.type === 'message_start') usage = mergeUsage(usage, parseAnthropicUsage(j.message?.usage));
                   else if (j.type === 'message_delta') usage = mergeUsage(usage, parseAnthropicUsage(j.usage));
+                  if (j.type === 'message_delta' && j.delta?.stop_reason === 'max_tokens') truncated = true;
+                  if (j.type === 'error') streamError = j.error?.message || 'stream error';
                   if (j.type === 'content_block_start') {
                     const cb = j.content_block || {};
-                    if (cb.type === 'text' && partial) partial += '\n\n'; // text resuming after a search
-                    if (cb.type === 'server_tool_use') { toolJson[j.index] = ''; emitSearch(true, 'searching'); }
+                    // Citations split one sentence into several text blocks, so
+                    // only a search in between earns a paragraph break.
+                    if (cb.type === 'text') { if (searched && partial) partial += '\n\n'; searched = false; }
+                    if (cb.type === 'server_tool_use') { searched = true; toolJson[j.index] = ''; emitSearch(true, 'searching'); }
                     if (cb.type === 'web_search_tool_result') {
                       (Array.isArray(cb.content) ? cb.content : []).forEach(r => WebSearch.addSource(sState, r));
                       emitSearch(true, 'thinking');
@@ -2350,7 +2373,7 @@ async function callAI(messages, char, settings, onChunk, opts = {}) {
                     delete toolJson[j.index];
                   } else if (j.type === 'content_block_delta' && j.delta?.type === 'text_delta') {
                     partial += j.delta.text;
-                    onChunk(partial, false, usage);
+                    onChunk(visible(partial), false, usage);
                   }
                   const reasoning = reasoningFromAnthropicEvent(j);
                   if (reasoning) { thinkingText += reasoning; emitThinking(); }
@@ -2368,8 +2391,10 @@ async function callAI(messages, char, settings, onChunk, opts = {}) {
             if (err.name !== 'AbortError') throw err;
           }
           if (searchOn) emitSearch(false);
-          onChunk(partial, true, usage);
-          return partial;
+          if (streamError && !partial) throw new Error(`Anthropic error: ${streamError}`);
+          finish();
+          onChunk(visible(partial), true, usage);
+          return visible(partial);
         }
         const j = await resp.json();
         (j.content || []).forEach(b => {
@@ -2378,7 +2403,17 @@ async function callAI(messages, char, settings, onChunk, opts = {}) {
         });
         if (searchOn) emitSearch(false);
         usage = parseAnthropicUsage(j.usage) || usage;
-        result = (j.content || []).filter(b => b.type === 'text').map(b => b.text).join('\n\n');
+        let searched = false;
+        result = (j.content || []).reduce((out, b) => {
+          if (b.type === 'server_tool_use') searched = true;
+          if (b.type !== 'text') return out;
+          const gap = searched && out ? '\n\n' : '';
+          searched = false;
+          return out + gap + b.text;
+        }, '');
+        result = visible(result);
+        if (j.stop_reason === 'max_tokens') truncated = true;
+        finish();
         const nonStreamThink = (j.content || []).filter(b => b.type === 'thinking').map(b => b.thinking || '').join('');
         if (nonStreamThink) { thinkingText += nonStreamThink; emitThinking(); }
         if (j.stop_reason === 'refusal' && !result) {
@@ -2555,6 +2590,22 @@ function trashExpired(entry, now = Date.now(), days = 30) {
   return now - at > days * 86400000;
 }
 /* MISC-EXPORTS-END */
+
+/* REASONING-STRIP-START */
+// Local and abliterated reasoning models often write their thinking into the
+// answer itself. For an assist that lands in a draft or breaks the JSON.
+function stripInlineReasoning(text) {
+  const t = String(text ?? '');
+  const open = /^\s*<(think|thinking)>/i.exec(t);
+  if (open) {
+    const close = t.toLowerCase().indexOf(`</${open[1].toLowerCase()}>`);
+    return close === -1 ? '' : t.slice(close + open[1].length + 3).replace(/^\s+/, '');
+  }
+  // Some chat templates open the block in the prompt: only the close comes back.
+  const orphan = /<\/(think|thinking)>\s*/i.exec(t);
+  return orphan && !/<(think|thinking)>/i.test(t) ? t.slice(orphan.index + orphan[0].length) : t;
+}
+/* REASONING-STRIP-END */
 
 /* PROVIDER-EXPORTS-START */
 const PROBE_PING = 'ping';
@@ -3849,16 +3900,17 @@ async function downloadCharPng(char) {
 // draft that must survive, `variants` keeps the last three generations and
 // `index` is the one on screen. `retry` appends to the same review; any other
 // request starts a fresh one for the new options.
-function assistReviewNext(prev, { mode = '', direction = '', length = 'medium', original = '', text = '', retry = false, scope = null, target = null, action = '', branch = false } = {}) {
+function assistReviewNext(prev, { mode = '', direction = '', length = 'medium', original = '', text = '', retry = false, scope = null, target = null, action = '', branch = false, tone = '' } = {}) {
   if (!text || !String(text).trim()) return prev;
   if (retry && prev && prev.mode === mode) {
     const variants = [...prev.variants, text].slice(-3);
-    return { ...prev, variants, index: variants.length - 1 };
+    return { ...prev, direction, length, ...(tone || prev.tone ? { tone } : {}), variants, index: variants.length - 1 };
   }
   // G2/G19: the span and the message being rewritten belong to the review —
   // without them Accept would replace the whole draft or whole message.
   return {
     mode, direction, length, original, variants: [text], index: 0,
+    ...(tone ? { tone } : {}),
     ...(scope ? { scope } : {}),
     ...(target ? { target } : {}),
     // G5: a variation is accepted as a new branch, not spliced over the reply.
@@ -3896,6 +3948,49 @@ function avatarCropCentered(naturalW, naturalH, baseScale, zoom, viewport) {
   return { x: (viewport - w) / 2, y: (viewport - h) / 2 };
 }
 /* AVATAR-CROP-END */
+
+/* CHAR-GEN-START */
+// Quick Generate's prompt. Only ticked fields get a rule (listing all of them
+// got all of them written, and the reply cut off), and a ticked field that is
+// still empty is written instead of falling under the "change nothing" rules
+// that apply to the filled ones.
+const CHAR_GEN_RULES = {
+  description: 'physical appearance, background, history (2-4 sentences)',
+  personality: 'traits, mannerisms, quirks, speech patterns (2-3 sentences)',
+  scenario: 'current situation/setting the character is in (1-2 sentences)',
+  firstMessage: 'how the character opens the conversation: vivid, in-character, engaging (2-4 sentences, use *asterisks* for actions)',
+  alternateGreetings: 'a JSON ARRAY of 2-3 alternative opening messages, each a DISTINCT tone or scenario from the first message and from each other, same craft as firstMessage. Do NOT repeat the first message',
+  exampleDialogues: '3-4 exchanges showing speech patterns, use {{user}} and {{char}} literally',
+  systemPrompt: 'additional instructions for the AI when playing this character',
+};
+
+const CHAR_GEN_QUOTES = 'Inside a value, escape every straight double quote as \\" (curly quotes \u201c \u201d need no escaping) and write line breaks as \\n.';
+
+function charGenRules(selected = []) {
+  return selected.filter(f => CHAR_GEN_RULES[f]).map(f => `- ${f}: ${CHAR_GEN_RULES[f]}`).join('\n');
+}
+
+function charGenRequest({ name = '', request = '', selected = [], texts = {}, labels = {} } = {}) {
+  const has = f => !!String(texts[f] || '').trim();
+  const block = list => list.map(f => `${labels[f] || f} (${f}):\n${texts[f]}`).join('\n\n');
+  const filled = selected.filter(has);
+  const empty = selected.filter(f => !has(f));
+  const reference = Object.keys(texts).filter(f => has(f) && !selected.includes(f));
+  const ask = String(request || '').trim();
+  const parts = [`Character name: ${name || 'Unknown'}`];
+  if (reference.length) parts.push(`Reference only. Stay consistent with these and do NOT return them:\n\n${block(reference)}`);
+  if (filled.length) {
+    parts.push(`EDIT these existing fields:\n\n${block(filled)}`);
+    parts.push(`Requested change: ${ask || '(no specific request \u2014 polish the writing while keeping every detail)'}`);
+    parts.push('EDIT RULES \u2014 an edit, not a rewrite:\n- Make the requested change. Preserve everything it does not touch word-for-word.\n- If the request is broad (e.g. "make it more vivid"), rewrite the style as needed but keep every established fact.\n- Return the COMPLETE updated text of each.');
+  } else {
+    parts.push(`User's concept: ${ask || '(base it on the attached image)'}`);
+  }
+  if (empty.length && filled.length) parts.push(`WRITE these from scratch (they are empty, and the request applies to them too): ${empty.join(', ')}`);
+  parts.push(`Return JSON only, with every one of these keys: ${selected.join(', ')}`);
+  return { text: parts.join('\n\n'), improve: filled.length > 0 };
+}
+/* CHAR-GEN-END */
 
 /* FIELD-GEN-START */
 // G10: a sparkle beside an editor field writes just that field, reading the rest
@@ -4148,6 +4243,24 @@ function assistTonePresets() {
 function assistToneHint(id) {
   const tone = ASSIST_TONES.find(t => t.id === id);
   return tone ? tone.hint : '';
+}
+
+const ASSIST_LENGTHS = {
+  short:  'Short: 1-2 sentences, no more.',
+  medium: 'Medium: 2-4 sentences.',
+  long:   'Long: one rich, detailed paragraph of 5-8 sentences.',
+};
+
+// What the user picked for this run, said once and ranked: it goes after the
+// style guidelines and again at the end of the user turn, where small models
+// actually read it.
+function assistOptionsBlock({ length = 'medium', tone = '', direction = '' } = {}) {
+  const lines = [];
+  // Shorten is itself a length; "2-4 sentences" beside it cancelled it out.
+  if (tone !== 'shorten') lines.push(`- Length: ${ASSIST_LENGTHS[length] || ASSIST_LENGTHS.medium}`);
+  if (assistToneHint(tone)) lines.push(`- Tone: ${assistToneHint(tone)}`);
+  if (String(direction || '').trim()) lines.push(`- Direction: ${String(direction).trim()}`);
+  return `The user picked these for this run. Follow every one; where they clash with style guidelines or anything else above, they win.\n${lines.join('\n')}`;
 }
 
 function assistScopeFromDraft(draft, start = 0, end = 0) {
@@ -4448,6 +4561,11 @@ function assistTurnsForAI(msgs, maxImages = ASSIST_IMAGE_HISTORY) {
   }
   return turns.map((m, i) => {
     const imgs = m.role === 'user' ? assistImageList(m.images) : [];
+    // Proposed field text is stored beside the reply, not in it. Put it back,
+    // or "make that shorter" reaches a model that never sees what "that" was.
+    if (m.role === 'assistant' && m.edits) {
+      return { role: m.role, content: `${m.content || ''}\n\n\`\`\`edit\n${JSON.stringify(m.edits)}\n\`\`\``.trim() };
+    }
     if (!imgs.length) return { role: m.role, content: m.content };
     const sent = imgs.slice(imgs.length - keep[i]);
     const gone = imgs.length - sent.length;
@@ -4979,33 +5097,137 @@ function mergeGreetings(existing, incoming) {
   return { list: [...have, ...added], added: added.length, duplicates };
 }
 
-// JSON.parse with the repairs models actually need: a stray fence, smart quotes,
-// trailing commas, and literal newlines inside strings.
-function assistParseJson(raw) {
-  let t = String(raw ?? '').trim();
-  if (!t) return null;
-  t = t.replace(/^```[\w +.-]*\s*/i, '').replace(/```\s*$/, '').trim();
-  const cleanups = [t, t.replace(/[\u201c\u201d]/g, '"').replace(/[\u2018\u2019]/g, "'").replace(/,\s*([}\]])/g, '$1')];
-  for (const attempt of cleanups) {
-    try { const v = JSON.parse(attempt); if (v && typeof v === 'object') return v; } catch {}
-  }
-  try {
-    const s = cleanups[1];
-    let out = '', inStr = false, esc = false;
-    for (let i = 0; i < s.length; i++) {
-      const c = s[i];
-      if (esc) { out += c; esc = false; continue; }
-      if (c === '\\') { out += c; esc = true; continue; }
-      if (c === '"') inStr = !inStr;
-      if (inStr && c === '\n') { out += '\\n'; continue; }
-      if (inStr && c === '\r') { out += '\\r'; continue; }
-      if (inStr && c === '\t') { out += '\\t'; continue; }
-      out += c;
+// Tolerant JSON. Models break it in a few predictable ways: a bare " inside a
+// line of dialogue, real newlines in a string, curly quotes as delimiters,
+// trailing or missing commas, escapes JSON does not have, and a reply that
+// stops halfway at the token limit. Search-and-replace "repairs" made some of
+// these worse (they turned the curly quotes inside the prose into straight
+// ones), so this reads the object properly instead.
+function looseJsonAt(s, at) {
+  let i = at;
+  let cut = false; // ran off the end of the text
+  const ws = () => { while (i < s.length && /\s/.test(s[i])) i++; };
+  const fail = () => { throw new SyntaxError('not JSON'); };
+
+  // Is the quote at `q` the end of the string, or a quote inside the prose?
+  const closes = (q, role) => {
+    let j = q + 1;
+    while (j < s.length && /\s/.test(s[j])) j++;
+    if (j >= s.length) return !/\s/.test(s[q - 1] || '');
+    const c = s[j];
+    if (role === 'key') return c === ':';
+    if (c === (role === 'value' ? '}' : ']')) return true;
+    if (c === '"' || c === '\u201c') { // a missing comma: the next entry is on a new line
+      if (!s.slice(q + 1, j).includes('\n')) return false;
+      return role === 'item' || /^["\u201c][A-Za-z_][\w ]{0,40}["\u201d]\s*:/.test(s.slice(j, j + 60));
     }
-    const v = JSON.parse(out);
-    if (v && typeof v === 'object') return v;
-  } catch {}
-  return null;
+    if (c !== ',') return s.startsWith('```', j);
+    const rest = s.slice(j + 1, j + 80).replace(/^\s+/, '');
+    return role === 'value'
+      ? /^($|\}|["\u201c][A-Za-z_][\w -]{0,40}(["\u201d]\s*(:|$)|$))/.test(rest)
+      : /^($|["\u201c{\[\]])/.test(rest);
+  };
+
+  const str = role => {
+    const curly = s[i] === '\u201c';
+    let out = '';
+    i++;
+    while (i < s.length) {
+      const c = s[i];
+      if (c === '\\') {
+        const n = s[i + 1];
+        if (n === undefined) break;
+        if (n === 'u' && /^[0-9a-f]{4}$/i.test(s.slice(i + 2, i + 6))) {
+          out += String.fromCharCode(parseInt(s.slice(i + 2, i + 6), 16));
+          i += 6;
+          continue;
+        }
+        out += { n: '\n', t: '\t', r: '\r', b: '\b', f: '\f' }[n] ?? n;
+        i += 2;
+        continue;
+      }
+      if ((c === '"' || (curly && c === '\u201d')) && closes(i, role)) { i++; return out; }
+      out += c;
+      i++;
+    }
+    cut = true;
+    i = s.length;
+    return undefined;
+  };
+
+  const value = role => {
+    ws();
+    const c = s[i];
+    if (c === undefined) { cut = true; return undefined; }
+    if (c === '{') return object();
+    if (c === '[') return array();
+    if (c === '"' || c === '\u201c') return str(role);
+    const m = /^(-?\d+(\.\d+)?([eE][+-]?\d+)?|true|false|null)/.exec(s.slice(i, i + 40));
+    if (!m) fail();
+    i += m[0].length;
+    return JSON.parse(m[0]);
+  };
+
+  // A cut-off container keeps every entry that finished, never a half string.
+  const object = () => {
+    const out = {};
+    i++;
+    for (;;) {
+      ws();
+      while (s[i] === ',') { i++; ws(); }
+      if (i >= s.length) { cut = true; return out; }
+      if (s[i] === '}') { i++; return out; }
+      if (s[i] !== '"' && s[i] !== '\u201c') fail();
+      const key = str('key');
+      if (cut) return out;
+      ws();
+      if (i >= s.length) { cut = true; return out; }
+      if (s[i] !== ':') fail();
+      i++;
+      const v = value('value');
+      if (cut) { if (v && typeof v === 'object') out[key] = v; return out; }
+      out[key] = v;
+    }
+  };
+
+  const array = () => {
+    const out = [];
+    i++;
+    for (;;) {
+      ws();
+      while (s[i] === ',') { i++; ws(); }
+      if (i >= s.length) { cut = true; return out; }
+      if (s[i] === ']') { i++; return out; }
+      const v = value('item');
+      if (cut) { if (v && typeof v === 'object') out.push(v); return out; }
+      out.push(v);
+    }
+  };
+
+  const result = object();
+  return { value: result, start: at, end: i, truncated: cut };
+}
+
+// Every JSON object in a reply, in order, whatever surrounds it.
+function looseJsonObjects(text) {
+  const t = String(text ?? '');
+  const out = [];
+  let at = t.indexOf('{');
+  while (at !== -1) {
+    let hit = null;
+    try { hit = looseJsonAt(t, at); } catch {}
+    const usable = hit && Object.keys(hit.value).length > 0;
+    if (usable) out.push(hit);
+    at = t.indexOf('{', usable ? hit.end : at + 1);
+  }
+  return out;
+}
+
+// The biggest complete object in a reply, or null.
+function assistParseJson(raw) {
+  const whole = looseJsonObjects(raw).filter(o => !o.truncated);
+  whole.sort((a, b) => (b.end - b.start) - (a.end - a.start));
+  return whole[0]?.value || null;
 }
 
 // Every ``` block, including a last one still missing its closing fence.
@@ -5071,12 +5293,14 @@ function assistEditsFromObject(obj) {
 
 // Split a reply into the prose to show and the field edits to offer.
 // `unreadable` means an edit block was there but no JSON could be recovered
-// from it — the UI says so instead of silently applying nothing.
+// from it — the UI says so instead of silently applying nothing. `truncated`
+// means only the fields that finished before the reply was cut off were kept.
 function parseAssistEdits(text) {
   const source = String(text ?? '');
   const edits = {};
   const consumed = [];
   let unreadable = false;
+  let truncated = false;
 
   const take = obj => {
     const e = assistEditsFromObject(obj);
@@ -5099,7 +5323,9 @@ function parseAssistEdits(text) {
       if (take(obj)) consumed.push(b);
       else if (!b.closed) { unreadable = true; consumed.push(b); }
     } else {
-      unreadable = true;
+      const partial = looseJsonObjects(b.body).find(o => o.truncated);
+      if (partial && take(partial.value)) truncated = true;
+      else unreadable = true;
       consumed.push(b);
     }
   });
@@ -5108,11 +5334,10 @@ function parseAssistEdits(text) {
   // bare JSON object from the prose (the last one wins, since that is the one
   // written for the user rather than an example quoted earlier).
   if (!Object.keys(edits).length) {
-    const free = assistJsonObjects(source)
-      .filter(o => !consumed.some(c => o.start >= c.start && o.end <= c.end));
+    const free = looseJsonObjects(source)
+      .filter(o => !o.truncated && !consumed.some(c => o.start >= c.start && o.end <= c.end));
     for (let i = free.length - 1; i >= 0; i--) {
-      const obj = assistParseJson(free[i].raw);
-      if (obj && take(obj)) { consumed.push(free[i]); break; }
+      if (take(free[i].value)) { consumed.push(free[i]); break; }
     }
   }
 
@@ -5121,7 +5346,7 @@ function parseAssistEdits(text) {
     clean = clean.slice(0, c.start) + clean.slice(c.end);
   });
   clean = clean.replace(/\n{3,}/g, '\n\n').trim();
-  return { clean, edits: Object.keys(edits).length ? edits : null, unreadable };
+  return { clean, edits: Object.keys(edits).length ? edits : null, unreadable, ...(truncated ? { truncated } : {}) };
 }
 
 // Hide a half-streamed edit block so the user never watches JSON type itself
@@ -5305,7 +5530,7 @@ Object.assign(window, {
   formatTime, formatDate, renderMarkdown, renderChatMarkdown,
   charBg, charFg, buildSystemPrompt, substituteMacros, callAI, avatarPx,
   summarizeMessages, GistSync, RailwaySync, testProvider, providerProfile, generationExtras,
-  shouldAutoSummarize, utilitySettings,   assistReviewNext, assistReviewText, assistReviewCycle,
+  shouldAutoSummarize, utilitySettings,   looseJsonObjects, assistOptionsBlock, charGenRules, charGenRequest, CHAR_GEN_QUOTES, assistReviewNext, assistReviewText, assistReviewCycle,
   msgVaryActions, msgVaryAction, msgVaryPrompt, msgVaryBranch,
   shortcutGroups, paletteMatches,
   assistScopeFromDraft, assistScopeSplice, assistTonePresets, assistToneHint,

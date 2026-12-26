@@ -2,7 +2,7 @@
 const { useState, useContext, useEffect, useLayoutEffect, useRef, useCallback } = React;
 const { AppCtx, S, genId, estimateTokens, contextTokensFromMessages, modelContextLength, contextInspector,
   assistReviewNext, assistReviewText, assistReviewCycle,
-  assistScopeFromDraft, assistScopeSplice, assistTonePresets, assistToneHint,
+  assistScopeFromDraft, assistScopeSplice, assistTonePresets, assistToneHint, assistOptionsBlock,
   assistDiff, assistDiffStats, assistCleanText, assistStreamText,
   assistSelectionIn, assistMessageTarget, assistTargetSplice,
   groupContinueSpeaker,
@@ -145,7 +145,7 @@ function Message({ msg, char, settings, isStreaming, isLatest, grouped, onDelete
       const out = await callAI(
         [{ role: 'user', content: user }],
         { name: 'Assistant', description: '', personality: '', scenario: '', firstMessage: '', exampleDialogues: '', systemPrompt: '' },
-        utilitySettings({ ...settings, temperature: 0.85 }), null, { system, throwOnError: true },
+        utilitySettings({ ...settings, temperature: 0.85 }), null, { system, plain: true, throwOnError: true },
       );
       const cleaned = String(out || '').trim().replace(/^```[a-z]*\n?|```$/gi, '').trim();
       if (!cleaned) throw new Error('The model came back empty.');
@@ -1516,12 +1516,6 @@ const ASSIST_FAIL_LABELS = {
   network: 'NO ANSWER', format: 'UNUSABLE REPLY', unknown: 'FAILED',
 };
 
-const LENGTH_HINTS = {
-    short:  'Keep it brief — 1-2 sentences, punchy.',
-    medium: 'Medium length — 2-4 sentences.',
-    long:   'Long and detailed — a full rich paragraph (5-8 sentences) with vivid sensory detail.',
-  };
-
   // G18: the streamed suggestion is throttled to one frame, so a fast model
   // cannot re-diff the whole panel on every token.
   const pushAssistLive = text => {
@@ -1556,11 +1550,11 @@ const LENGTH_HINTS = {
     const scope = mode === 'enhance'
       ? (target ? target.scope : assistScopeFromDraft(inputVal, composerEl?.selectionStart ?? 0, composerEl?.selectionEnd ?? 0))
       : null;
-    const tone = mode === 'enhance' ? (opts.tone || '') : '';
-    const direction = (opts.direction || '').trim();
-    const length = opts.length || 'medium';
-    const lengthHint = LENGTH_HINTS[length] || LENGTH_HINTS.medium;
-    const dirHint = direction ? `\n\nSpecific direction to follow: ${direction}` : '';
+    // Slash commands pass nothing: they run with what the panel shows.
+    const tone = mode === 'enhance' ? (opts.tone ?? assistTone) : '';
+    const direction = (opts.direction ?? assistDir).trim();
+    const length = opts.length ?? assistLen;
+    const picks = assistOptionsBlock({ length, tone, direction });
     // G18: whatever the assist produces lands in the sidebar as a live diff, so
     // it opens for the run and the suggestion never has to be imagined.
     setAssistOpen(true);
@@ -1573,7 +1567,11 @@ const LENGTH_HINTS = {
     setAssistLive({ text: '', base: assistBase.current });
     try {
       // A7: assists use the configured utility model when there is one.
-      const settingsNow = utilitySettings({ ...settings, temperature: 0.9 });
+      // The token ceiling is headroom, not a length: reasoning models spend it
+      // before writing, and LENGTH is what sizes the answer.
+      const settingsNow = utilitySettings({ ...settings, temperature: 0.9, maxTokens: Math.max(4096, settings.maxTokens || 1024) });
+      let cutOff = false;
+      const base = { signal: ctl.signal, throwOnError: true, onFinish: f => { cutOff = f.truncated; } };
       // G8: the card's own voice wins over the global style guidelines.
       const assistStyle = assistStyleFor(char, settings).style;
       const styleHint = assistStyle
@@ -1586,10 +1584,10 @@ const LENGTH_HINTS = {
           const t = typeof m.content === 'string' ? m.content : m.content?.find?.(c=>c.type==='text')?.text||'';
           return `${m.role === 'user' ? (activePersona?.name||'You') : char.name}: ${t}`;
         }).join('\n');
-        const sysMsg = `You are helping write the NEXT message from ${activePersona?.name||'You'} in a roleplay with ${char.name}.${activePersona?.description ? ` ${activePersona.name} is: ${activePersona.description}.` : ''} Write ONLY the message text — no quotes, no labels, no explanation. Make it natural and fitting the tone. ${lengthHint}${dirHint}${styleHint}`;
+        const sysMsg = `You are helping write the NEXT message from ${activePersona?.name||'You'} in a roleplay with ${char.name}.${activePersona?.description ? ` ${activePersona.name} is: ${activePersona.description}.` : ''} Write ONLY the message text — no quotes, no labels, no explanation. Make it natural and fitting the tone.${styleHint}\n\n${picks}`;
         const fakeChar = { name: activePersona?.name||'You', description: '', personality: '', scenario: '', firstMessage: '', exampleDialogues: '', systemPrompt: '' };
-        const fakeMsgs = [{ role: 'user', content: `Conversation so far:\n${history}\n\nWrite ${activePersona?.name||'You'}'s next message.` }];
-        result = await callAI(fakeMsgs, fakeChar, settingsNow, onAssistChunk, { system: sysMsg, signal: ctl.signal, throwOnError: true });
+        const fakeMsgs = [{ role: 'user', content: `Conversation so far:\n${history}\n\nWrite ${activePersona?.name||'You'}'s next message.\n\n${picks}` }];
+        result = await callAI(fakeMsgs, fakeChar, settingsNow, onAssistChunk, { ...base, system: sysMsg, plain: true, throwOnError: true });
 
       } else if (mode === 'enhance') {
         const scoped = !!scope?.scoped;
@@ -1604,7 +1602,11 @@ const LENGTH_HINTS = {
           const t = typeof m.content === 'string' ? m.content : m.content?.find?.(c=>c.type==='text')?.text||'';
           return `${m.role === 'user' ? (activePersona?.name||'You') : char.name}: ${t}`;
         }).join('\n');
-        const toneHint = tone ? `\n\nRewrite instruction: ${assistToneHint(tone)}` : '';
+        // "Make it vivid" argues with Plainer and Shorten, so it is only the
+        // ask when the user gave none of their own.
+        const goal = tone || direction
+          ? 'change it the way the options below ask'
+          : 'make it more vivid, expressive and immersive';
         // A scoped rewrite has to be a drop-in replacement for the selection, so
         // the prompt asks for the fragment alone and the rest of the draft is
         // never sent as the thing to rewrite.
@@ -1612,14 +1614,14 @@ const LENGTH_HINTS = {
         // reads differently from a draft the user has not sent yet.
         const where = target ? `a passage from ${target.author}'s message in an ongoing roleplay` : "the user's draft message";
         const sysMsg = scoped
-          ? `You are a creative writing assistant. Rewrite ONLY the fragment the user selected from ${where}. The reply must be a drop-in replacement for that fragment: same core intent and point of view, no greeting, no label, no quotes, no surrounding text. ${lengthHint}${dirHint}${toneHint}${styleHint}\n\nReturn ONLY the rewritten fragment — no explanation, no quotes.`
-          : `You are a creative writing assistant. Enhance ${where} — make it more vivid, expressive and immersive while keeping the same core intent. ${lengthHint}${dirHint}${toneHint}${styleHint}\n\nReturn ONLY the enhanced text — no explanation, no quotes.`;
+          ? `You are a creative writing assistant. Rewrite ONLY the fragment the user selected from ${where}. The reply must be a drop-in replacement for that fragment: same core intent and point of view, no greeting, no label, no quotes, no surrounding text.${styleHint}\n\n${picks}\n\nReturn ONLY the rewritten fragment — no explanation, no quotes.`
+          : `You are a creative writing assistant. Enhance ${where} — ${goal} while keeping the same core intent.${styleHint}\n\n${picks}\n\nReturn ONLY the enhanced text — no explanation, no quotes.`;
         const fakeChar = { name: 'Assistant', description: '', personality: '', scenario: '', firstMessage: '', exampleDialogues: '', systemPrompt: '' };
         const label = target ? `The text (${target.author}'s message)` : 'My draft';
         const fakeMsgs = [{ role: 'user', content: scoped
-          ? `Recent context:\n${history}\n\n${label}: "${originalDraft.trim()}"\n\nRewrite only this fragment: "${draft}"`
-          : `Recent context:\n${history}\n\n${label}: "${draft}"\n\nEnhance it.` }];
-        result = await callAI(fakeMsgs, fakeChar, settingsNow, onAssistChunk, { system: sysMsg, signal: ctl.signal, throwOnError: true });
+          ? `Recent context:\n${history}\n\n${label}: "${originalDraft.trim()}"\n\nRewrite only this fragment: "${draft}"\n\n${picks}`
+          : `Recent context:\n${history}\n\n${label}: "${draft}"\n\nEnhance it.\n\n${picks}` }];
+        result = await callAI(fakeMsgs, fakeChar, settingsNow, onAssistChunk, { ...base, system: sysMsg, plain: true, throwOnError: true });
 
       } else if (mode === 'continue') {
         let lastIdx = -1;
@@ -1637,19 +1639,23 @@ const LENGTH_HINTS = {
           ctx.addToast('Only a member’s message can be continued in a group', 'warning');
           setAiAssisting(null); return;
         }
+        // The line being continued has to be in the history, or "your last
+        // message" is the one before it.
+        const through = [...before, lastAsst];
         const history = char.isGroup
-          ? groupApiMsgs(before)
-          : before.map(m => ({ role: m.role, content: typeof m.content==='string'?m.content:m.content?.find?.(c=>c.type==='text')?.text||'' }));
+          ? [...groupApiMsgs(before), ...groupApiMsgs([lastAsst])]
+          : through.map(m => ({ role: m.role, content: typeof m.content==='string'?m.content:m.content?.find?.(c=>c.type==='text')?.text||'' }));
         const apiMsgs = [
           ...history,
-          { role: 'user', content: `Continue your last message naturally from where it left off. Do NOT repeat what was already said.${dirHint} Continue from: "…${lastText.slice(-120)}"` }
+          { role: 'user', content: `Continue your last message naturally from where it left off. Do NOT repeat what was already said. Continue from: "…${lastText.slice(-120)}"\n\n${picks}` }
         ];
-        const continuation = `IMPORTANT: You are continuing your previous message as ${speaker.name}. Write ONLY the continuation — do not repeat anything already written. ${lengthHint}`;
+        const continuation = `IMPORTANT: You are continuing your previous message as ${speaker.name}. Write ONLY the continuation — do not repeat anything already written.\n\n${picks}`;
         const sysMsg = char.isGroup
           ? groupSystem(speaker, before) + `\n\n${continuation}`
-          : buildSystemPrompt(char, settings) + `\n\n${continuation}`;
-        const fakeChar = { ...speaker, systemPrompt: sysMsg };
-        result = await callAI(apiMsgs, fakeChar, settingsNow, onAssistChunk, { signal: ctl.signal, throwOnError: true });
+          : buildSystemPrompt(char, settings, through) + `\n\n${continuation}`;
+        // Passed as the system prompt itself: handing it to callAI as the
+        // character's prompt wrapped a second roleplay prompt around it.
+        result = await callAI(apiMsgs, speaker, settingsNow, onAssistChunk, { ...base, system: sysMsg, search: true, roleplay: true, throwOnError: true });
         setMessages(prev => {
           const f = prev.map(m => {
             if (m.id !== lastAsst.id) return m;
@@ -1660,7 +1666,7 @@ const LENGTH_HINTS = {
           saveAndSync(f);
           return f;
         });
-        ctx.addToast(char.isGroup ? `${speaker.name} continued` : 'Message continued', 'success');
+        ctx.addToast(cutOff ? 'Continued, but it hit the max-token limit' : char.isGroup ? `${speaker.name} continued` : 'Message continued', cutOff ? 'warning' : 'success');
         setAiAssisting(null);
         return;
 
@@ -1669,12 +1675,16 @@ const LENGTH_HINTS = {
           const t = typeof m.content === 'string' ? m.content : m.content?.find?.(c=>c.type==='text')?.text||'';
           return `${m.role === 'user' ? (activePersona?.name||'You') : char.name}: ${t}`;
         }).join('\n');
-        const sysMsg = `You are writing dialogue AS ${activePersona?.name||'You'}${activePersona?.description ? ` (${activePersona.description})` : ''} in a roleplay with ${char.name}. Write a natural, in-character response from ${activePersona?.name||'You'}'s perspective. ${lengthHint}${dirHint}${styleHint}\n\nReturn ONLY the message text.`;
+        const sysMsg = `You are writing dialogue AS ${activePersona?.name||'You'}${activePersona?.description ? ` (${activePersona.description})` : ''} in a roleplay with ${char.name}. Write a natural, in-character response from ${activePersona?.name||'You'}'s perspective.${styleHint}\n\n${picks}\n\nReturn ONLY the message text.`;
         const fakeChar = { name: activePersona?.name||'You', description: '', personality: '', scenario: '', firstMessage: '', exampleDialogues: '', systemPrompt: '' };
-        const fakeMsgs = [{ role: 'user', content: `Conversation:\n${history}\n\nWrite ${activePersona?.name||'You'}'s response.` }];
-        result = await callAI(fakeMsgs, fakeChar, settingsNow, onAssistChunk, { system: sysMsg, signal: ctl.signal, throwOnError: true });
+        const fakeMsgs = [{ role: 'user', content: `Conversation:\n${history}\n\nWrite ${activePersona?.name||'You'}'s response.\n\n${picks}` }];
+        result = await callAI(fakeMsgs, fakeChar, settingsNow, onAssistChunk, { ...base, system: sysMsg, plain: true, throwOnError: true });
       }
 
+      if (!result && !ctl.signal.aborted) {
+        ctx.addToast(cutOff ? 'Nothing came back: the model used the whole token limit' : 'The model came back empty — try again', 'warning');
+      }
+      if (cutOff && result) ctx.addToast('The suggestion was cut off at the max-token limit', 'warning');
       if (result) {
         const clean = assistCleanText(result);
         // G1/G18: never write into the composer from here — the sidebar shows
@@ -1765,7 +1775,9 @@ const LENGTH_HINTS = {
       varyMessage(assistReview.target?.msgId, assistReview.action, { retry: true });
       return;
     }
-    assist(assistReview.mode, { direction: assistReview.direction, length: assistReview.length, tone: assistReview.tone, target: assistReview.target, retry: true });
+    // What is selected now, not what made the last version: changing LENGTH or
+    // TONE and pressing TRY AGAIN used to send the old picks.
+    assist(assistReview.mode, { direction: assistDir, length: assistLen, tone: assistTone, target: assistReview.target, retry: true });
   };
 
   // Slash command handler
@@ -1854,7 +1866,7 @@ const LENGTH_HINTS = {
         [{ role: 'user', content: prompt.user }],
         { name: 'Assistant', description: '', personality: '', scenario: '', firstMessage: '', exampleDialogues: '', systemPrompt: '' },
         utilitySettings({ ...settings, temperature: 0.9 }), onAssistChunk,
-        { system: prompt.system, signal: ctl.signal, throwOnError: true });
+        { system: prompt.system, plain: true, signal: ctl.signal, throwOnError: true });
       const clean = assistCleanText(result);
       if (clean) setAssistReview(prev => assistReviewNext(prev, {
         mode: 'vary', original: text, text: clean, retry: !!opts.retry,
@@ -2222,7 +2234,7 @@ const LENGTH_HINTS = {
               {[['write', 'WRITE'], ['enhance', 'ENHANCE'], ['continue', 'CONTINUE'], ['impersonate', 'IMPERSONATE']].map(([m, label]) => (
                 <button key={m} type="button" className={`assist-mode${assistMode === m ? ' active' : ''}`}
                   title={ASSIST_MODE_HINTS[m]}
-                  onClick={() => { setAssistMode(m); setAssistDir(''); if (m !== 'enhance') setMsgTarget(null); }}>{label}</button>
+                  onClick={() => { setAssistMode(m); if (m !== 'enhance') setMsgTarget(null); }}>{label}</button>
               ))}
             </div>
             {msgTarget && (
@@ -2795,7 +2807,7 @@ const LENGTH_HINTS = {
               <button
                 key={mode}
                 title={`${label} — ${tip}\nClick for options · Slash: /${mode.slice(0,1)} + Tab`}
-                onClick={() => { setAssistDir(''); setAssistOpen(true); setAssistMode(mode); }}
+                onClick={() => { setAssistOpen(true); setAssistMode(mode); }}
                 disabled={!!aiAssisting || generating}
                 style={{
                   width: 36, height: 36,

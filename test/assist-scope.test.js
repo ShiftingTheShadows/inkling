@@ -55,7 +55,7 @@ ok('enhance reads the composer selection', /assistScopeFromDraft\(inputVal/.test
 ok('the scoped prompt rewrites only the fragment', /Rewrite only this fragment/.test(chat));
 ok('accepting a scoped rewrite splices it back', /assistScopeSplice\(assistReview\.original/.test(chat));
 ok('the review remembers the span it was generated for', /\.\.\.\(scope \? \{ scope \} : \{\}\)/.test(chat));
-ok('a retry reuses the chosen tone', /tone: assistReview\.tone/.test(chat));
+ok('a retry sends the tone that is selected now', /tone: assistTone, target: assistReview\.target, retry: true/.test(chat));
 ok('the popover offers the tone presets', /assistTonePresets\(\)\.map/.test(chat) && /setAssistTone/.test(chat));
 ok('the review sheet names a fragment rewrite', /ENHANCED FRAGMENT/.test(chat) && /REPLACE FRAGMENT/.test(chat));
 ok('the backlog records G2 as done', /G2 — done\./.test(docs));
