@@ -1,17 +1,31 @@
 // hmm-mobile.jsx — Purpose-built phone shell. Desktop keeps `.app`; phones
 // mount `.m-app` instead: bottom tabs, stacked full-screen views, and sheets.
-const { useState, useEffect, useContext, useMemo } = React;
+const { useState, useEffect, useContext, useMemo, useRef } = React;
 const {
   AppCtx, S, sidebarRows, sidebarSortOptions, sidebarSortValue, withSidebarSort,
   sidebarSortCharacters, avatarPx, providerProfile,
 } = window;
 const { CharAvatar, ChatView, FoldersPage, BuddyView } = window;
 
+function motionOff() {
+  return document.body.classList.contains('reduce-motion')
+    || window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+}
+
 function MobileSheet({ title, onClose, children, tall }) {
+  const [closing, setClosing] = useState(false);
+  const done = useRef(false);
+  const requestClose = () => {
+    if (done.current) return;
+    const finish = () => { done.current = true; onClose(); };
+    if (motionOff()) { finish(); return; }
+    setClosing(true);
+    setTimeout(finish, 180);
+  };
   return (
-    <div className="m-sheet-overlay" onClick={onClose} role="presentation">
+    <div className={`m-sheet-overlay${closing ? ' closing' : ''}`} onClick={requestClose} role="presentation">
       <div
-        className={`m-sheet${tall ? ' m-sheet-tall' : ''}`}
+        className={`m-sheet${tall ? ' m-sheet-tall' : ''}${closing ? ' closing' : ''}`}
         role="dialog"
         aria-modal="true"
         aria-label={title || 'Sheet'}
@@ -21,10 +35,13 @@ function MobileSheet({ title, onClose, children, tall }) {
         {title && (
           <div className="m-sheet-head">
             <span className="m-sheet-title">{title}</span>
-            <button type="button" className="m-icon-btn" onClick={onClose} title="Close">×</button>
+            <button type="button" className="m-icon-btn" onClick={requestClose} title="Close">×</button>
           </div>
         )}
-        <div className="m-sheet-body">{children}</div>
+        <div
+          className="m-sheet-body"
+          onClick={e => { if (e.target.closest('.m-sheet-item')) requestClose(); }}
+        >{children}</div>
       </div>
     </div>
   );
@@ -197,9 +214,9 @@ function MobileChatsList({ onOpenChat }) {
       </div>
       {createOpen && (
         <MobileSheet title="New" onClose={() => setCreateOpen(false)}>
-          <button type="button" className="m-sheet-item" onClick={() => { setCreateOpen(false); ctx.openModal('char-editor', null); }}>New character</button>
-          <button type="button" className="m-sheet-item" onClick={() => { setCreateOpen(false); ctx.openModal('group-editor', null); }}>New group chat</button>
-          <button type="button" className="m-sheet-item" onClick={() => { setCreateOpen(false); ctx.openModal('import'); }}>Import PNG / JSON</button>
+          <button type="button" className="m-sheet-item" onClick={() => ctx.openModal('char-editor', null)}>New character</button>
+          <button type="button" className="m-sheet-item" onClick={() => ctx.openModal('group-editor', null)}>New group chat</button>
+          <button type="button" className="m-sheet-item" onClick={() => ctx.openModal('import')}>Import PNG / JSON</button>
         </MobileSheet>
       )}
     </div>
@@ -219,19 +236,27 @@ function MobileChatScreen({ onBack }) {
 function MobileMore({ exportAll, modelShort, provider }) {
   const ctx = useContext(AppCtx);
   const persona = ctx.activePersona?.name || 'You';
-  const rows = [
-    ['Settings', 'Model, keys, appearance, data', () => ctx.openModal('settings')],
-    ['Themes', 'Built-in themes, background, custom CSS', () => ctx.openModal('settings')],
-    ['Personas', `Speaking as ${persona}`, () => ctx.openModal('personas')],
-    ['Lorebook / Scripts', 'World info and keyword triggers', () => ctx.openModal('lorebook')],
-    ['Sync', 'GitHub Gist or Railway backup', () => ctx.openModal('sync')],
-    ['Import', 'Character cards and backups', () => ctx.openModal('import')],
-    ['Export backup', 'Download everything as JSON', exportAll],
-    ['Local models', 'Ollama list, pull, delete', () => ctx.openModal('local-models')],
-    ['MCP', 'Connect Claude, Cursor, or the phone app', () => ctx.openModal('mcp-setup')],
-    ['Search', 'Characters, chats, commands', () => ctx.setCmdOpen(true)],
-    ['Changelog', 'What changed in this version', () => ctx.openModal('changelog')],
-    ['Shortcuts', 'Keyboard bindings', () => ctx.openModal('shortcuts')],
+  const groups = [
+    ['You', [
+      ['Settings', 'Model, keys, appearance, data', () => ctx.openModal('settings')],
+      ['Themes', 'Built-in themes, background, custom CSS', () => ctx.openModal('settings')],
+      ['Personas', `Speaking as ${persona}`, () => ctx.openModal('personas')],
+    ]],
+    ['Library', [
+      ['Lorebook / Scripts', 'World info and keyword triggers', () => ctx.openModal('lorebook')],
+      ['Import', 'Character cards and backups', () => ctx.openModal('import')],
+      ['Export backup', 'Download everything as JSON', exportAll],
+      ['Search', 'Characters, chats, commands', () => ctx.setCmdOpen(true)],
+    ]],
+    ['Connections', [
+      ['Sync', 'GitHub Gist or Railway backup', () => ctx.openModal('sync')],
+      ['Local models', 'Ollama list, pull, delete', () => ctx.openModal('local-models')],
+      ['MCP', 'Connect Claude, Cursor, or the phone app', () => ctx.openModal('mcp-setup')],
+    ]],
+    ['Help', [
+      ['Changelog', 'What changed in this version', () => ctx.openModal('changelog')],
+      ['Shortcuts', 'Keyboard bindings', () => ctx.openModal('shortcuts')],
+    ]],
   ];
   return (
     <div className="m-page">
@@ -242,17 +267,22 @@ function MobileMore({ exportAll, modelShort, provider }) {
           <div className="m-more-title">Inkling stays on your phone</div>
           <div className="m-more-sub">Characters, chats, personas and lorebooks live in local storage. Sync only runs if you set it up.</div>
         </div>
-        <div className="m-more-list">
-          {rows.map(([label, sub, action]) => (
-            <button key={label} type="button" className="m-more-row" onClick={action}>
-              <span className="m-more-row-text">
-                <span className="m-more-row-label">{label}</span>
-                <span className="m-more-row-sub">{sub}</span>
-              </span>
-              <span className="m-more-chevron" aria-hidden="true">›</span>
-            </button>
-          ))}
-        </div>
+        {groups.map(([heading, rows]) => (
+          <div key={heading} className="m-more-group">
+            <div className="m-section-label">{heading}</div>
+            <div className="m-more-list">
+              {rows.map(([label, sub, action]) => (
+                <button key={label} type="button" className="m-more-row" onClick={action}>
+                  <span className="m-more-row-text">
+                    <span className="m-more-row-label">{label}</span>
+                    <span className="m-more-row-sub">{sub}</span>
+                  </span>
+                  <span className="m-more-chevron" aria-hidden="true">›</span>
+                </button>
+              ))}
+            </div>
+          </div>
+        ))}
       </div>
     </div>
   );
@@ -262,6 +292,7 @@ function MobileApp({ exportAll, modelShort, provider }) {
   const ctx = useContext(AppCtx);
   const [tab, setTab] = useState('chats');
   const [buddyChat, setBuddyChat] = useState(false);
+  const [enter, setEnter] = useState('tab');
 
   useEffect(() => {
     document.body.classList.add('m-ui');
@@ -274,6 +305,7 @@ function MobileApp({ exportAll, modelShort, provider }) {
   }, [ctx.page]);
 
   const openChat = async id => {
+    setEnter('fwd');
     await ctx.selectChar(id);
     setTab('chats');
     ctx.setPage(null);
@@ -283,6 +315,7 @@ function MobileApp({ exportAll, modelShort, provider }) {
   const hideTabs = inChat || (tab === 'buddy' && buddyChat);
 
   const switchTab = id => {
+    setEnter('tab');
     setTab(id);
     setBuddyChat(false);
     if (id === 'folders') ctx.setPage('folders');
@@ -292,16 +325,16 @@ function MobileApp({ exportAll, modelShort, provider }) {
   };
 
   return (
-    <div className={`m-app${hideTabs ? ' m-app-stack' : ''}`}>
+    <div className={`m-app${hideTabs ? ' m-app-stack' : ''} m-enter-${enter}`}>
       <div className="m-stage">
         {inChat ? (
-          <MobileChatScreen onBack={() => ctx.setCurrentChar(null)} />
+          <MobileChatScreen onBack={() => { setEnter('back'); ctx.setCurrentChar(null); }} />
         ) : tab === 'folders' ? (
           <div className="m-page m-folders-page">
             <FoldersPage embedded onClose={() => switchTab('chats')} />
           </div>
         ) : tab === 'buddy' ? (
-          <BuddyView mobile onMobilePane={setBuddyChat} />
+          <BuddyView mobile onMobilePane={open => { setEnter(open ? 'fwd' : 'back'); setBuddyChat(open); }} />
         ) : tab === 'more' ? (
           <MobileMore exportAll={exportAll} modelShort={modelShort} provider={provider} />
         ) : (

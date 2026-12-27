@@ -205,7 +205,7 @@ function Message({ msg, char, settings, isStreaming, isLatest, grouped, onDelete
   };
 
   const closeSheet = () => setSheetOpen(false);
-  const sheetAction = fn => { closeSheet(); fn?.(); };
+  const sheetAction = fn => { fn?.(); };
 
   return (
     <div className={`msg${isUser ? ' user' : ' assistant'}${isNarrator ? ' narrator' : ''}${msg.pinned ? ' pinned' : ''}${grouped ? ' grouped' : ''}`} data-msg-id={msg.id} onTouchStart={onTouchStart} onTouchMove={onTouchMove} onTouchEnd={onTouchEnd} style={isNarrator ? { borderLeft: '2px solid var(--warning)', paddingLeft: 10 } : msg.pinned ? { borderLeft: '2px solid var(--accent)' } : !isUser ? { '--voice': charFg(char.name) } : {}}>
@@ -705,6 +705,22 @@ function ChatView({ onMobileBack } = {}) {
   const [showVarPanel, setShowVarPanel] = useState(false);
   const [showSearch, setShowSearch] = useState(false);
   const [showHeaderMenu, setShowHeaderMenu] = useState(false);
+  // The header's backdrop-filter traps position:fixed, so the menu backdrop
+  // only covers the header. A document listener closes the menu from anywhere.
+  useEffect(() => {
+    if (!showHeaderMenu) return;
+    const onDown = e => {
+      if (e.target.closest?.('.hdr-menu') || e.target.closest?.('[title="More actions"]')) return;
+      setShowHeaderMenu(false);
+    };
+    const onKey = e => { if (e.key === 'Escape') setShowHeaderMenu(false); };
+    document.addEventListener('pointerdown', onDown);
+    document.addEventListener('keydown', onKey);
+    return () => {
+      document.removeEventListener('pointerdown', onDown);
+      document.removeEventListener('keydown', onKey);
+    };
+  }, [showHeaderMenu]);
   const [searchQ, setSearchQ] = useState('');
   const [searchIdx, setSearchIdx] = useState(0);
   const [present, setPresent] = useState(false);
@@ -2140,22 +2156,8 @@ const ASSIST_FAIL_LABELS = {
           {iconBtn('Favorite', char.favorite, false, toggleFav,
             <svg width="15" height="15" viewBox="0 0 24 24" fill={char.favorite ? 'currentColor' : 'none'}><path d="M12 2L15.09 8.26L22 9.27L17 14.14L18.18 21.02L12 17.77L5.82 21.02L7 14.14L2 9.27L8.91 8.26L12 2Z" stroke="currentColor" strokeWidth="2" strokeLinejoin="round"/></svg>
           )}
-          {iconBtn(char.isGroup ? 'Edit Group' : 'Edit Character', false, false, () => ctx.openModal(char.isGroup ? 'group-editor' : 'char-editor', char.id),
-            <svg width="15" height="15" viewBox="0 0 24 24" fill="none"><path d="M11 4H4C2.9 4 2 4.9 2 6V20C2 21.1 2.9 22 4 22H18C19.1 22 20 21.1 20 20V13" stroke="currentColor" strokeWidth="2" strokeLinecap="round"/><path d="M18.5 2.5C19.3 1.7 20.7 1.7 21.5 2.5C22.3 3.3 22.3 4.7 21.5 5.5L12 15L8 16L9 12L18.5 2.5Z" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"/></svg>
-          )}
-          <span className="hdr-sep" />
-          {iconBtn('AI Assist (Ctrl+.)', assistOpen, false, () => setAssistOpen(v => !v),
-            <svg width="15" height="15" viewBox="0 0 24 24" fill="none"><path d="M12 3L13.4 8.6L19 10L13.4 11.4L12 17L10.6 11.4L5 10L10.6 8.6L12 3Z" stroke="currentColor" strokeWidth="1.7" strokeLinejoin="round"/><path d="M18.5 15.5L19.2 18.3L22 19L19.2 19.7L18.5 22.5L17.8 19.7L15 19L17.8 18.3L18.5 15.5Z" fill="currentColor"/></svg>
-          )}
           {iconBtn('Search Messages (Ctrl+F)', showSearch, false, () => setShowSearch(v => !v),
             <svg width="15" height="15" viewBox="0 0 24 24" fill="none"><circle cx="11" cy="11" r="8" stroke="currentColor" strokeWidth="2"/><path d="M21 21L16.65 16.65" stroke="currentColor" strokeWidth="2" strokeLinecap="round"/></svg>
-          )}
-          {iconBtn('Chat History', false, false, () => ctx.openModal('history'),
-            <svg width="15" height="15" viewBox="0 0 24 24" fill="none"><path d="M12 8V12L15 15" stroke="currentColor" strokeWidth="2" strokeLinecap="round"/><path d="M3.05 11A9 9 0 1 0 4 7.4M3 4V8H7" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"/></svg>
-          )}
-          <span className="hdr-sep" />
-          {iconBtn('New Chat', false, false, newChat,
-            <svg width="15" height="15" viewBox="0 0 24 24" fill="none"><path d="M12 5V19M5 12H19" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round"/></svg>
           )}
           <div style={{ position: 'relative' }}>
             {iconBtn('More actions', showHeaderMenu, false, () => setShowHeaderMenu(v => !v),
@@ -2165,6 +2167,19 @@ const ASSIST_FAIL_LABELS = {
               <>
                 <div style={{ position: 'fixed', inset: 0, zIndex: 190 }} onClick={() => setShowHeaderMenu(false)} />
                 <div className="hdr-menu" onClick={e => e.stopPropagation()}>
+                  {headerMenuItem(char.isGroup ? 'Edit Group' : 'Edit Character',
+                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none"><path d="M11 4H4C2.9 4 2 4.9 2 6V20C2 21.1 2.9 22 4 22H18C19.1 22 20 21.1 20 20V13" stroke="currentColor" strokeWidth="2" strokeLinecap="round"/><path d="M18.5 2.5C19.3 1.7 20.7 1.7 21.5 2.5C22.3 3.3 22.3 4.7 21.5 5.5L12 15L8 16L9 12L18.5 2.5Z" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"/></svg>,
+                    () => ctx.openModal(char.isGroup ? 'group-editor' : 'char-editor', char.id))}
+                  {headerMenuItem('AI Assist (Ctrl+.)',
+                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none"><path d="M12 3L13.4 8.6L19 10L13.4 11.4L12 17L10.6 11.4L5 10L10.6 8.6L12 3Z" stroke="currentColor" strokeWidth="1.7" strokeLinejoin="round"/></svg>,
+                    () => setAssistOpen(v => !v))}
+                  {headerMenuItem('Chat History',
+                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none"><path d="M12 8V12L15 15" stroke="currentColor" strokeWidth="2" strokeLinecap="round"/><path d="M3.05 11A9 9 0 1 0 4 7.4M3 4V8H7" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"/></svg>,
+                    () => ctx.openModal('history'))}
+                  {headerMenuItem('New Chat',
+                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none"><path d="M12 5V19M5 12H19" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round"/></svg>,
+                    newChat)}
+                  <div className="hdr-menu-sep" />
                   {headerMenuItem('Present Mode',
                     <svg width="14" height="14" viewBox="0 0 24 24" fill="none"><rect x="2" y="4" width="20" height="16" stroke="currentColor" strokeWidth="2"/><path d="M10 9L15 12L10 15V9Z" fill="currentColor"/></svg>,
                     () => setPresent(true))}
@@ -2808,9 +2823,6 @@ const ASSIST_FAIL_LABELS = {
                 updateInput(v);
               }
             }}><span style={{ fontSize: 13, fontWeight: 700 }}>"</span></button>
-            <button className="btn-icon" style={{ width: 26, height: 26 }} title="Attach images (or paste / drop them)" onClick={() => fileRef.current?.click()}>
-              <svg width="13" height="13" viewBox="0 0 24 24" fill="none"><rect x="3" y="3" width="18" height="18" stroke="currentColor" strokeWidth="2"/><circle cx="8.5" cy="8.5" r="1.5" fill="currentColor"/><path d="M21 15L16 10L5 21" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"/></svg>
-            </button>
             <button className="btn-icon" style={{ width: 26, height: 26 }} title="Take a photo" onClick={() => cameraRef.current?.click()}>
               <svg width="13" height="13" viewBox="0 0 24 24" fill="none"><path d="M4 8H7L9 5H15L17 8H20V19H4V8Z" stroke="currentColor" strokeWidth="2" strokeLinejoin="round"/><circle cx="12" cy="13" r="3.5" stroke="currentColor" strokeWidth="2"/></svg>
             </button>
@@ -2947,7 +2959,12 @@ const ASSIST_FAIL_LABELS = {
             ))}
 
           </div>
-          {/* Phones only (CSS): opens the model, format and assist rows. */}
+          <button
+            type="button" className="btn-icon composer-attach" title="Attach images (or paste / drop them)"
+            onClick={() => fileRef.current?.click()}
+          >
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none"><rect x="3" y="3" width="18" height="18" stroke="currentColor" strokeWidth="2"/><circle cx="8.5" cy="8.5" r="1.5" fill="currentColor"/><path d="M21 15L16 10L5 21" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"/></svg>
+          </button>
           <button
             type="button" className="composer-tools-btn" aria-expanded={toolsOpen}
             title={toolsOpen ? 'Hide tools' : 'Show tools'}

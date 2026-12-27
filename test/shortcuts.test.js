@@ -62,7 +62,7 @@ eq('the input is not mutated', cmds.length, 3);
   ok('running one closes the palette first', /if \(it\.isRun\) ctx\.setCmdOpen\(false\)/.test(modals));
   ok('Enter does not leak its default activation', /if \(e\.key === 'Enter'\)\s*\{ e\.preventDefault\(\); run\(sel\); \}/.test(modals));
   ok('the palette advertises the mode and marks run items', /\( > to run a chat action \)/.test(modals) && />RUN</.test(modals));
-  ok('the status bar mentions the sheet', /\? → shortcuts/.test(app));
+  ok('the status bar opens the sheet', /openModal\('shortcuts'\)/.test(app) && /Shortcuts/.test(app));
   ok('the sheet is styled', /\.shortcut-grid \{/.test(css) && /\.shortcut-key \{/.test(css) && /\.shortcut-note \{/.test(css));
 }
 
