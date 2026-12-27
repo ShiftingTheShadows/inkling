@@ -3,6 +3,7 @@ const { useState, useEffect, useCallback, useRef } = React;
 const { AppCtx, S, genId, GistSync, RailwaySync, CHANGELOG, providerProfile, PHONE_MQ } = window;
 const { Sidebar, WelcomeScreen, ChatView, FoldersPage, BuddyView, McpSetupModal, LocalModelsModal } = window;
 const { ToastStack, CommandPalette, SettingsModal, CharEditorModal, GroupEditorModal, ImportModal, HistoryModal, PersonasModal, SyncModal, LorebookModal, ChangelogModal, ContextInspectorModal, ShortcutSheetModal } = window;
+const { MobileApp } = window;
 
 // Persistent warning when a storage write fails. A toast would vanish before
 // the user acts on it, and the whole point is that data may not be saved.
@@ -433,7 +434,41 @@ function App() {
     personas, setPersonas,
     activePersonaId, setActivePersonaId,
     activePersona,
+    isMobile,
   };
+
+  const overlays = (
+    <>
+      <ToastStack />
+      <CommandPalette />
+
+      {modal?.type === 'settings'    && <SettingsModal onClose={closeModal} />}
+      {modal?.type === 'char-editor' && <CharEditorModal editId={modal.data} onClose={closeModal} />}
+      {modal?.type === 'group-editor' && <GroupEditorModal editId={modal.data} onClose={closeModal} />}
+      {modal?.type === 'import'      && <ImportModal onClose={closeModal} />}
+      {modal?.type === 'personas'    && <PersonasModal onClose={closeModal} />}
+      {modal?.type === 'sync'        && <SyncModal onClose={closeModal} />}
+      {modal?.type === 'lorebook'    && <LorebookModal onClose={closeModal} />}
+      {modal?.type === 'changelog'   && <ChangelogModal onClose={closeModal} />}
+      {modal?.type === 'mcp-setup'   && <McpSetupModal onClose={closeModal} />}
+      {modal?.type === 'local-models' && <LocalModelsModal onClose={closeModal} />}
+      {modal?.type === 'context'   && <ContextInspectorModal data={modal.data} onClose={closeModal} />}
+      {modal?.type === 'shortcuts' && <ShortcutSheetModal onClose={closeModal} />}
+      {modal?.type === 'history' && currentChar && (
+        <HistoryModal char={currentChar} onRestore={restoreHistory} onClose={closeModal} />
+      )}
+    </>
+  );
+
+  if (isMobile) {
+    return (
+      <AppCtx.Provider value={ctx}>
+        <MobileApp exportAll={exportAll} modelShort={modelShort} provider={provider} />
+        <StorageAlert fault={storageFault} onExport={exportAll} />
+        {overlays}
+      </AppCtx.Provider>
+    );
+  }
 
   return (
     <AppCtx.Provider value={ctx}>
@@ -528,25 +563,7 @@ function App() {
         </div>
       </div>
 
-      {/* ── Overlays ── */}
-      <ToastStack />
-      <CommandPalette />
-
-      {modal?.type === 'settings'    && <SettingsModal onClose={closeModal} />}
-      {modal?.type === 'char-editor' && <CharEditorModal editId={modal.data} onClose={closeModal} />}
-      {modal?.type === 'group-editor' && <GroupEditorModal editId={modal.data} onClose={closeModal} />}
-      {modal?.type === 'import'      && <ImportModal onClose={closeModal} />}
-      {modal?.type === 'personas'    && <PersonasModal onClose={closeModal} />}
-      {modal?.type === 'sync'        && <SyncModal onClose={closeModal} />}
-      {modal?.type === 'lorebook'    && <LorebookModal onClose={closeModal} />}
-      {modal?.type === 'changelog'   && <ChangelogModal onClose={closeModal} />}
-      {modal?.type === 'mcp-setup'   && <McpSetupModal onClose={closeModal} />}
-      {modal?.type === 'local-models' && <LocalModelsModal onClose={closeModal} />}
-      {modal?.type === 'context'   && <ContextInspectorModal data={modal.data} onClose={closeModal} />}
-      {modal?.type === 'shortcuts' && <ShortcutSheetModal onClose={closeModal} />}
-      {modal?.type === 'history' && currentChar && (
-        <HistoryModal char={currentChar} onRestore={restoreHistory} onClose={closeModal} />
-      )}
+      {overlays}
     </AppCtx.Provider>
   );
 }

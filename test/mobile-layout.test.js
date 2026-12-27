@@ -55,4 +55,10 @@ ok('the composer sits below the transcript, so the sheet cannot cover it', html.
 ok('a phone gets a shorter assist header and a compact direction box', /\.assist-side-head \{ height: 34px; \}/.test(phone) && /\.assist-dir \{ min-height: 38px; resize: none; \}/.test(phone));
 ok('the drawer breakpoint still applies to tablets', /@media \(max-width: 900px\) \{\s*\.assist-side \{ position: fixed/.test(html));
 
+// The dedicated phone shell owns its own safe areas and assist sheet.
+ok('the mobile shell is sized to the visible viewport', /\.m-app \{[\s\S]*?--vvh, 100dvh/.test(html));
+ok('the mobile shell pads the notch', /\.m-app \{[\s\S]*?padding-top: env\(safe-area-inset-top/.test(html));
+ok('the tab bar pads the home indicator', /\.m-tabbar \{[\s\S]*?safe-area-inset-bottom/.test(html));
+ok('the phone assist panel is still a sheet', /\.m-ui \.assist-side \{[\s\S]*?border-radius: 14px 14px 0 0/.test(html));
+
 done();

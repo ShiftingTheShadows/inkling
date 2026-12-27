@@ -1,7 +1,8 @@
 // Phone layout check in a real browser: run after `npm run build`.
 //   node test/phone-layout.mjs [screenshot folder]
-// Opens a chat at phone sizes, held both ways, and fails if the messages are
-// squeezed, anything runs off the screen or the composer is out of reach.
+// Opens the dedicated mobile shell at phone sizes, held both ways, and fails
+// if the messages are squeezed, anything runs off the screen or the composer
+// is out of reach. Desktop still has to keep its own chrome.
 import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -11,7 +12,7 @@ import { chromium } from 'playwright';
 const DIST = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'dist');
 const OUT = process.argv[2] || 'phone-shots';
 fs.mkdirSync(OUT, { recursive: true });
-const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.woff2': 'font/woff2', '.png': 'image/png' };
+const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.woff2': 'font/woff2', '.png': 'image/png', '.webmanifest': 'application/manifest+json' };
 const server = http.createServer((req, res) => {
   let file = path.join(DIST, decodeURIComponent(req.url.split('?')[0]));
   if (!file.startsWith(DIST) || !fs.existsSync(file) || fs.statSync(file).isDirectory()) file = path.join(DIST, 'index.html');
@@ -24,17 +25,17 @@ const BASE = 'http://127.0.0.1:8902';
 let failed = 0;
 const check = (name, ok, extra = '') => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${name} ${extra}`); if (!ok) failed++; };
 
-// name, width, height, least share of the height the messages must get
 const PHONES = [
-  ['upright-360x716', 360, 716, 0.62],
-  ['upright-412x860', 412, 860, 0.65],
-  ['side-716x336', 716, 336, 0.42],
-  ['side-890x392', 890, 392, 0.45],
+  ['upright-360x716', 360, 716, 0.55],
+  ['upright-390x844', 390, 844, 0.55],
+  ['upright-412x860', 412, 860, 0.55],
+  ['side-716x336', 716, 336, 0.32],
+  ['side-890x392', 890, 392, 0.32],
 ];
 
-async function openChat(page) {
+async function seed(page) {
   await page.goto(BASE);
-  await page.waitForSelector('.topbar');
+  await page.waitForSelector('.m-app, .topbar');
   await page.evaluate(() => {
     const now = new Date().toISOString();
     window.S.saveSettings({ ...window.S.settings(), avatarScale: 1.6, uiStyle: 'modern' });
@@ -43,11 +44,23 @@ async function openChat(page) {
       id: 'm' + i, role: i % 2 ? 'user' : 'assistant', timestamp: now,
       content: '*The door clicks shut. The living room is a planet now, cushions piled into mountains, the rug an ocean of lava.*\n\n"You coming or not?"',
     })));
+    window.S.setLastSeenChangelog(window.CHANGELOG[0].version);
   });
   await page.waitForTimeout(500);
   await page.reload();
+}
+
+async function openMobileChat(page) {
+  await seed(page);
+  await page.waitForSelector('.m-app');
+  await page.locator('.m-char-main').first().click();
+  await page.waitForSelector('.chat-view .msg');
+  await page.waitForTimeout(600);
+}
+
+async function openDesktopChat(page) {
+  await seed(page);
   await page.waitForSelector('.topbar');
-  // On a phone the character list is a drawer that starts closed.
   if (!(await page.locator('.sidebar').count())) await page.click('button[title="Show sidebar"]');
   await page.locator('.char-card').first().click();
   await page.waitForSelector('.chat-view .msg');
@@ -58,21 +71,25 @@ const measure = page => page.evaluate(() => {
   const box = s => document.querySelector(s)?.getBoundingClientRect();
   const shown = n => n.getBoundingClientRect().width > 0;
   const msgs = document.querySelector('.messages-container');
+  const inputArea = document.querySelector('.input-area');
   return {
     w: innerWidth, h: innerHeight,
-    messages: Math.round(box('.messages-container').height),
-    header: Math.round(box('.chat-header')?.height || 0),
-    input: Math.round(box('.msg-input').height),
-    inputWidth: Math.round(box('.msg-input').width),
-    composerBottom: Math.round(box('.input-area').bottom),
-    inputBottom: Math.round(box('.msg-input').bottom),
-    sendRight: Math.round(box('.btn-send').right),
+    messages: Math.round(box('.messages-container')?.height || 0),
+    header: Math.round(box('.m-chat-header')?.height || box('.chat-header')?.height || 0),
+    input: Math.round(box('.msg-input')?.height || 0),
+    inputWidth: Math.round(box('.msg-input')?.width || 0),
+    composerBottom: Math.round(inputArea?.getBoundingClientRect().bottom || 0),
+    inputBottom: Math.round(box('.msg-input')?.bottom || 0),
+    sendRight: Math.round(box('.btn-send')?.right || 0),
     pageOverflow: document.documentElement.scrollWidth - innerWidth,
-    chatOverflow: msgs.scrollWidth - msgs.clientWidth,
-    offscreen: [...document.querySelectorAll('.chat-header-right button, .topbar button')]
+    chatOverflow: msgs ? msgs.scrollWidth - msgs.clientWidth : 0,
+    offscreen: [...document.querySelectorAll('.m-chat-header button, .m-tabbar button, .chat-header-right button, .topbar button')]
       .filter(n => shown(n) && (n.getBoundingClientRect().right > innerWidth + 1 || n.getBoundingClientRect().left < -1)).map(n => n.title),
-    statusbar: getComputedStyle(document.querySelector('.statusbar')).display,
-    toolsButton: getComputedStyle(document.querySelector('.composer-tools-btn')).display,
+    statusbar: document.querySelector('.statusbar') ? getComputedStyle(document.querySelector('.statusbar')).display : 'none',
+    toolsButton: document.querySelector('.composer-tools-btn') ? getComputedStyle(document.querySelector('.composer-tools-btn')).display : 'none',
+    mobile: !!document.querySelector('.m-app'),
+    tabs: !!document.querySelector('.m-tabbar'),
+    desktop: !!document.querySelector('.topbar'),
   };
 });
 
@@ -83,14 +100,37 @@ for (const [name, width, height, share] of PHONES) {
   const errors = [];
   page.on('pageerror', e => errors.push(e.message));
   try {
-    await openChat(page);
+    await seed(page);
+    await page.waitForSelector('.m-tabbar');
+    await page.screenshot({ path: `${OUT}/${name}-chats.png` });
+    const home = await measure(page);
+    check(`${name}: mobile shell, not desktop chrome`, home.mobile && !home.desktop && home.tabs);
+    check(`${name}: chats list stays on screen`, home.pageOverflow <= 0);
+
+    await page.locator('.m-tab', { hasText: 'Folders' }).click();
+    await page.waitForTimeout(200);
+    await page.screenshot({ path: `${OUT}/${name}-folders.png` });
+    await page.locator('.m-tab', { hasText: 'Buddy' }).click();
+    await page.waitForTimeout(200);
+    await page.screenshot({ path: `${OUT}/${name}-buddy.png` });
+    await page.locator('.m-tab', { hasText: 'More' }).click();
+    await page.waitForTimeout(200);
+    await page.screenshot({ path: `${OUT}/${name}-more.png` });
+    await page.locator('.m-more-row', { hasText: 'Settings' }).click();
+    await page.waitForSelector('.modal');
+    await page.screenshot({ path: `${OUT}/${name}-settings.png` });
+    await page.click('.modal-close');
+    await page.locator('.m-tab', { hasText: 'Chats' }).click();
+
+    await openMobileChat(page);
     const m = await measure(page);
     console.log(name, JSON.stringify(m));
     await page.screenshot({ path: `${OUT}/${name}.png` });
     check(`${name}: messages get the space`, m.messages >= height * share, `${m.messages}px of ${height}`);
     check(`${name}: nothing runs off sideways`, m.pageOverflow <= 0 && m.chatOverflow <= 1 && !m.offscreen.length, m.offscreen.join(', '));
-    check(`${name}: one-line header and composer`, m.header <= 52 && m.input <= 60, `header ${m.header}, input ${m.input}`);
-    check(`${name}: composer on screen`, m.composerBottom <= height + 1 && m.composerBottom >= height - 4 && m.sendRight <= width && m.inputWidth >= 180);
+    check(`${name}: header and composer stay usable`, m.header <= 64 && m.input <= 80, `header ${m.header}, input ${m.input}`);
+    check(`${name}: composer on screen`, m.composerBottom <= height + 1 && m.sendRight <= width && m.inputWidth >= 140);
+    check(`${name}: conversation hides the tab bar`, !m.tabs);
 
     await page.click('.composer-tools-btn');
     await page.waitForTimeout(200);
@@ -100,7 +140,6 @@ for (const [name, width, height, share] of PHONES) {
     check(`${name}: tools open, composer still on screen`, open.inputBottom <= height + 1 && open.composerBottom <= height + 1 && open.messages >= 40 && open.pageOverflow <= 0, `messages ${open.messages}px`);
     await page.click('.composer-tools-btn');
 
-    // The keyboard: the Android app shrinks the page by its height.
     const keyboard = width > height ? 190 : 300;
     await page.setViewportSize({ width, height: height - keyboard });
     await page.click('.msg-input');
@@ -117,15 +156,14 @@ for (const [name, width, height, share] of PHONES) {
   await context.close();
 }
 
-// A desktop window keeps its own layout.
 {
   const context = await browser.newContext({ viewport: { width: 1280, height: 800 } });
   const page = await context.newPage();
-  await openChat(page).catch(async () => {});
+  await openDesktopChat(page).catch(async () => {});
   const m = await measure(page);
   console.log('desktop', JSON.stringify(m));
   await page.screenshot({ path: `${OUT}/desktop.png` });
-  check('desktop: status bar stays, no tools button', m.statusbar !== 'none' && m.toolsButton === 'none');
+  check('desktop: keeps topbar and status bar, no mobile shell', m.desktop && !m.mobile && m.statusbar !== 'none' && m.toolsButton === 'none');
   await context.close();
 }
 

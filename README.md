@@ -36,6 +36,7 @@ poke around, fork it, steal whatever's useful. No support is promised.
   **Connect Claude (MCP)** guide (Sync → Railway, or Ctrl+K) generates the config; details in
   [`mcp/README.md`](mcp/README.md). A remote HTTP mode lets the Claude phone app use it too.
 - **PWA**: installable, works offline for anything already loaded.
+- **Phone UI**: a dedicated mobile shell for the Android app and phone-sized browsers — bottom tabs, full-screen chats, and sheets — while desktop keeps its own layout.
 - **In-app changelog**: pops up after an update so you don't have to go digging
   through commit history to remember what changed.
 
@@ -56,6 +57,7 @@ src/hmm-search.jsx   - model-driven web search
 src/hmm-folders.jsx  - character folders page
 src/hmm-textbox.jsx  - Undertale / Deltarune dialogue box
 src/hmm-buddy.jsx    - Buddy, the separate personal chatbot
+src/hmm-mobile.jsx   - phone shell: bottom tabs, stacked views, sheets
 src/hmm-local.jsx    - local models (Ollama) manager
 src/hmm-mcp.jsx      - in-app MCP connection guide
 api/anthropic.js     - Vercel edge function: thin streaming proxy to api.anthropic.com

@@ -727,6 +727,13 @@ const S = {
 // fine) whenever entries are added so returning users get an auto-popup.
 const CHANGELOG = [
   {
+    version: '2026-12-27',
+    date: 'Dec 27, 2026',
+    items: [
+      'New: phones get a dedicated mobile app. Bottom tabs open Chats, Folders, Buddy and More; a conversation is a full-screen stack with a back button, and settings, lorebook, sync, import, local models, MCP and the changelog open as full-screen pages. Message actions live on a long-press sheet, the composer stays above the keyboard, and desktop / Electron / Tauri desktop layouts are unchanged.',
+    ],
+  },
+  {
     version: '2026-12-26b',
     date: 'Dec 26, 2026',
     items: [

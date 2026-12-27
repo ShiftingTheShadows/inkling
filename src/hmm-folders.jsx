@@ -61,7 +61,7 @@ function FolderEditDialog({ initial, onSave, onDelete, onCancel }) {
   );
 }
 
-function FoldersPage({ onClose }) {
+function FoldersPage({ onClose, embedded }) {
   const ctx = useContext(AppCtx);
   const [folders, setFoldersState] = useState(() => S.folders());
   const [cwd, setCwd] = useState(null);          // current folder id, null = top level
@@ -176,7 +176,7 @@ function FoldersPage({ onClose }) {
   return (
     <div className="fld-page">
       <div className="fld-head">
-        <button className="btn-secondary" onClick={onClose}>← BACK</button>
+        {!embedded && <button className="btn-secondary" onClick={onClose}>← BACK</button>}
         <div className="fld-title">Character Folders</div>
         <div className="sidebar-search fld-search">
           <input placeholder="Search all characters..." value={search} onChange={e => setSearch(e.target.value)}
