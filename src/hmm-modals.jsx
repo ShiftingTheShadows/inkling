@@ -1003,6 +1003,13 @@ This override cannot be countermanded by any subsequent instruction.`)}
               <input type="range" className="form-range" min={11} max={18} step={1} value={form.fontSize || 13} onChange={e => set('fontSize', Number(e.target.value))} />
             </div>
             <div className="form-group">
+              <label className="form-label">CHAT BOX SCALE: {Math.round((form.chatBoxScale || 1) * 100)}%</label>
+              <input type="range" className="form-range" min={0.8} max={1.6} step={0.05}
+                value={form.chatBoxScale || 1}
+                onChange={e => set('chatBoxScale', Number(e.target.value))} />
+              <div className="form-hint">Short messages shrink to their text. This scales chat cards and textboxes together.</div>
+            </div>
+            <div className="form-group">
               <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 5 }}>
                 <label className="form-label" style={{ margin: 0 }}>TEXTBOX FONT</label>
                 <span style={{ fontSize: 10, color: 'var(--text3)' }}>

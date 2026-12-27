@@ -636,6 +636,7 @@ const S = {
       imageHostEndpoint: '', // F41: only used by the custom host; must be a public https URL
       theme: 'terminal',
       avatarScale: 1, // 0.4 (tiny) – 2.5 (huge)
+      chatBoxScale: 1, // 0.8–1.6; chat cards and textboxes
       provider: 'claude', // 'claude' | 'openrouter' | 'uncensoredlabs' | 'local' | 'custom'
       assistStyleGuidelines: '',
       assistGuidelines: '', // the per-use GUIDELINES box in the assist panel; persisted so it's not retyped
@@ -733,6 +734,7 @@ const CHANGELOG = [
       'New: phones get a dedicated mobile app. Bottom tabs open Chats, Folders, Buddy and More; a conversation is a full-screen stack with a back button, and settings, lorebook, sync, import, local models, MCP and the changelog open as full-screen pages. Message actions live on a long-press sheet, the composer stays above the keyboard, and desktop / Electron / Tauri desktop layouts are unchanged.',
       'Polish: desktop and phone UI now ease between views. Tabs, chats, sheets, modals and the command palette fade or slide in, lists settle with a short stagger, and buttons give a press response. Reduce motion still turns all of that off.',
       'Reorganized: the chat keeps the conversation in front. Desktop header actions and library tools sit in menus, composer format/persona/assist controls open from one button, and the phone More page is grouped into You, Library, Connections and Help.',
+      'New: chat boxes and textboxes shrink to their text, so a short line no longer sits in a wide empty card. Settings → Appearance → Chat box scale sizes them from 80% to 160%.',
     ],
   },
   {

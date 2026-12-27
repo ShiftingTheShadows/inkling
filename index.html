@@ -882,14 +882,15 @@ body.polish .modal { animation: polish-modal-in 0.2s cubic-bezier(0.2, 0.7, 0.2,
    which "ch" doesn't account for - at 16px that's ~0.64px extra per
    character, ~30px across a full 46-char line, so pad that in too or the
    browser re-wraps a line short of the last couple characters. */
-.tbx { background: #000; border: 4px solid #fff; padding: 10px 12px; margin: 10px 0;
-  font-family: var(--tbx-font); font-size: 16px; color: #fff; border-radius: 6px;
-  max-width: min(100%, calc(var(--tbx-cols, 46) * 1ch + 62px)); cursor: pointer; user-select: none; position: relative;
+.tbx { background: #000; border: 4px solid #fff; padding: calc(10px * var(--tbx-scale, 1)) calc(12px * var(--tbx-scale, 1)); margin: 10px 0;
+  width: fit-content;
+  font-family: var(--tbx-font); font-size: calc(16px * var(--tbx-scale, 1)); color: #fff; border-radius: 6px;
+  max-width: min(100%, calc(var(--tbx-cols, 46) * 1ch + 62px * var(--tbx-scale, 1))); cursor: pointer; user-select: none; position: relative;
   box-shadow: 0 1px 0 rgba(255,255,255,0.06) inset, 0 10px 28px rgba(0,0,0,0.38);
   transition: box-shadow 0.18s ease, border-color 0.18s ease; }
 .tbx:hover { box-shadow: 0 1px 0 rgba(255,255,255,0.1) inset, 0 12px 34px rgba(0,0,0,0.5); }
 .tbx.deltarune { border-width: 3px; border-color: #fff; background: #000;
-  max-width: min(100%, calc(var(--tbx-cols, 46) * 1ch + 132px)); }
+  max-width: min(100%, calc(var(--tbx-cols, 46) * 1ch + 132px * var(--tbx-scale, 1))); }
 body.ui-modern .tbx { border-radius: 10px; }
 body.polish .tbx { border-radius: 6px; }
 /* Resize grip. touch-action:none stops iOS scrolling the page instead of
@@ -908,10 +909,12 @@ body.polish .tbx { border-radius: 6px; }
    art is native-smaller than 60px anyway, so a max-* cap alone would leave it
    at its tiny intrinsic size and collapse the reserved gap. object-fit:contain
    still stops non-square sprites being squash-stretched to fill the slot. */
-.tbx-portrait { width: 60px; height: 60px; flex-shrink: 0; object-fit: contain; image-rendering: pixelated;
+.tbx-portrait { width: calc(60px * var(--tbx-scale, 1)); height: calc(60px * var(--tbx-scale, 1)); flex-shrink: 0; object-fit: contain; image-rendering: pixelated;
   filter: drop-shadow(0 3px 6px rgba(0,0,0,0.6)); }
-.tbx-text { flex: 1; min-width: 0; white-space: pre-wrap; line-height: 1.5;
-  font-size: 16px; letter-spacing: 0.04em; min-height: calc(var(--tbx-rows, 3) * 1.5em); }
+.tbx-text { flex: 1; min-width: 0; position: relative; white-space: pre-wrap; line-height: 1.5;
+  font-size: calc(16px * var(--tbx-scale, 1)); letter-spacing: 0.04em; min-height: calc(var(--tbx-rows, 3) * 1.5em); }
+.tbx-sizer { display: block; visibility: hidden; white-space: pre; }
+.tbx-visible { position: absolute; inset: 0; white-space: pre-wrap; }
 /* padding-right clears the resize grip, which occupies the same bottom-right
    corner - without it the grip sits on top of the page-advance arrow. */
 .tbx-foot { padding-right: 24px; display: flex; align-items: center; justify-content: flex-end; gap: 8px;
@@ -1221,7 +1224,8 @@ body.ui-modern .msg-avatar img, body.ui-modern .msg-avatar > div {
   border-radius: 13px !important; border-color: color-mix(in oklab, var(--border2) 65%, transparent) !important;
   box-shadow: 0 2px 10px rgba(0,0,0,0.16); }
 body.ui-modern .msg-body {
-  flex: 1; min-width: 0; padding: 11px 16px 9px; border-radius: 16px;
+  flex: 0 1 auto; width: fit-content; max-width: min(100%, calc(74ch + 32px)); min-width: 0;
+  padding: calc(11px * var(--chat-box-scale, 1)) calc(16px * var(--chat-box-scale, 1)) calc(9px * var(--chat-box-scale, 1)); border-radius: 16px;
   background: color-mix(in oklab, var(--surface2) 70%, transparent);
   border: 1px solid color-mix(in oklab, var(--border2) 55%, transparent);
   transition: border-color 0.18s ease, background 0.18s ease, box-shadow 0.18s ease; }
@@ -1238,6 +1242,8 @@ body.ui-modern .msg-meta { margin-bottom: 5px; }
 body.ui-modern .msg-author { font-size: 10.5px; letter-spacing: 0.07em; text-transform: uppercase; }
 body.ui-modern .msg-time { font-size: 9px; opacity: 0.75; }
 body.ui-modern .msg-content { max-width: 74ch; line-height: 1.85; }
+body.ui-modern .msg-body:has(.msg-edit-area) { width: min(100%, 74ch); }
+body.ui-modern .msg-footer { flex-wrap: wrap; }
 body.ui-modern .msg-footer { margin-top: 6px; min-height: 18px; }
 body.ui-modern .msg-actions { gap: 3px; opacity: 0.35; }
 body.ui-modern .msg:hover .msg-actions, body.ui-modern .msg-actions:focus-within { opacity: 1; }
@@ -1763,7 +1769,7 @@ body.ui-modern * { scrollbar-width: thin; scrollbar-color: color-mix(in oklab, v
 @media (max-width: 720px), (max-height: 520px) and (pointer: coarse) {
   body.ui-modern .messages-container { padding: 14px 12px 8px; }
   body.ui-modern .msg { gap: 9px; }
-  body.ui-modern .msg-body { padding: 9px 12px 7px; border-radius: 14px; }
+  body.ui-modern .msg-body { padding: calc(9px * var(--chat-box-scale, 1)) calc(12px * var(--chat-box-scale, 1)) calc(7px * var(--chat-box-scale, 1)); border-radius: 14px; }
   body.ui-modern .msg.grouped .msg-body { padding: 1px 12px 3px; }
   body.ui-modern .chat-header { height: 54px; padding: 0 12px; }
   body.ui-modern .input-main { padding: 8px 12px 12px; }
