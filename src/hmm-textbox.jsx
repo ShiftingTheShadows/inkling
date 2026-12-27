@@ -210,6 +210,9 @@ function Textbox({ char, text, settings, streaming, isLatest = true, onChoice, o
   }, [onResize]);
 
   const visible = done ? full : full.slice(0, shown);
+  // Size the box to this page, not the reserved column/row grid. The sizer
+  // uses the full page so the box does not grow letter by letter while typing.
+  const pageRows = Math.min(rows, Math.max(1, full.split('\n').length));
   // `current.map[i]` is the source-text offset of `current.text[i]` — pages
   // aren't verbatim slices of the source (collapsed whitespace, hard breaks),
   // so the portrait offset must come from the map rather than arithmetic on
@@ -259,13 +262,16 @@ function Textbox({ char, text, settings, streaming, isLatest = true, onChoice, o
       <div
         ref={boxRef}
         className={`tbx${char?.textboxStyle === 'deltarune' ? ' deltarune' : ''}${drag ? ' resizing' : ''}`}
-        style={drag ? { '--tbx-cols': drag.cols, '--tbx-rows': drag.rows } : undefined}
+        style={{ '--tbx-cols': cols, '--tbx-rows': drag ? drag.rows : pageRows }}
         onClick={advance}
       >
         <div className="tbx-inner">
           {portrait && <img className="tbx-portrait" src={portrait} alt={portraitKey}
             onError={e => { e.target.style.display = 'none'; }} />}
-          <div className="tbx-text" ref={textRef}>{visible}</div>
+          <div className="tbx-text" ref={textRef}>
+            <span className="tbx-sizer" aria-hidden="true">{full || ' '}</span>
+            <span className="tbx-visible">{visible}</span>
+          </div>
         </div>
         <div className="tbx-foot" onClick={e => e.stopPropagation()}>
           {pages.length > 1 && (

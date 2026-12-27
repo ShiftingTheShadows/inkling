@@ -31,6 +31,8 @@ ok('beats can be turned off independently', /chatSegments !== false/.test(chat))
 // 4. Reduced motion is honoured, not just the animation classes.
 ok('prefers-reduced-motion disables the entrance', /prefers-reduced-motion: reduce/.test(html));
 ok('long histories do not animate every card', /nth-last-child\(n\+6\)/.test(html));
+ok('modern chat cards shrink to their text', /body\.ui-modern \.msg-body \{[\s\S]*?width: fit-content/.test(html));
+ok('chat box scale is a saved appearance setting', /chatBoxScale: 1/.test(utils) && /CHAT BOX SCALE/.test(read('src/hmm-modals.jsx')));
 
 // 5. Group members carry their own rail colour, so legacy keeps the accent.
 ok('the voice colour is derived from the speaker', /'--voice': charFg\(char\.name\)/.test(chat));

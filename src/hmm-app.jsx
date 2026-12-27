@@ -106,7 +106,10 @@ function App() {
     const theme = settings.theme || 'terminal';
     document.documentElement.setAttribute('data-theme', theme === 'terminal' ? '' : theme);
     const root = document.documentElement;
-    root.style.setProperty('--chat-font-size', (settings.fontSize || 13) + 'px');
+    const boxScale = Math.min(1.6, Math.max(0.8, Number(settings.chatBoxScale) || 1));
+    root.style.setProperty('--chat-box-scale', String(boxScale));
+    root.style.setProperty('--tbx-scale', String(boxScale));
+    root.style.setProperty('--chat-font-size', ((settings.fontSize || 13) * boxScale) + 'px');
     const dens = settings.density || 'cozy';
     root.style.setProperty('--msg-pad', dens === 'compact' ? '5px 4px' : dens === 'roomy' ? '13px 4px' : '8px 4px');
     root.style.setProperty('--msg-gap', dens === 'compact' ? '8px' : dens === 'roomy' ? '16px' : '12px');
@@ -125,7 +128,7 @@ function App() {
     // legacy corner rounding, so switching it off there stays meaningful.
     document.body.classList.toggle('ui-modern', (settings.uiStyle || 'modern') !== 'legacy' && theme !== 'win98');
     document.body.classList.toggle('polish', settings.uiPolish !== false && theme !== 'win98');
-  }, [settings.theme, settings.fontSize, settings.density, settings.reduceMotion, settings.msgAlign,
+  }, [settings.theme, settings.fontSize, settings.chatBoxScale, settings.density, settings.reduceMotion, settings.msgAlign,
       settings.textboxCols, settings.textboxRows, settings.uiPolish, settings.uiStyle]);
 
   // Custom background image (GIFs animate natively) + custom CSS injection
