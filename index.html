@@ -491,7 +491,7 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-
    clipped and the composer/status bar clear the gesture area. */
 .app { display: grid; grid-template-rows: 48px 1fr 22px; height: 100vh; height: 100dvh; height: var(--vvh, 100dvh); overflow: hidden; padding-top: env(safe-area-inset-top, 0px); padding-bottom: env(safe-area-inset-bottom, 0px); }
 .main { display: flex; overflow: hidden; min-height: 0; }
-.topbar { display: flex; align-items: center; gap: 12px; padding: 0 14px; background: var(--surface); border-bottom: 1px solid var(--border2); flex-shrink: 0; background-image: repeating-linear-gradient(0deg,transparent,transparent 2px,rgba(255,255,255,0.007) 2px,rgba(255,255,255,0.007) 4px); }
+.topbar { display: flex; align-items: center; gap: 12px; padding: 0 14px; background: var(--surface); border-bottom: 1px solid var(--border2); flex-shrink: 0; position: relative; z-index: 40; background-image: repeating-linear-gradient(0deg,transparent,transparent 2px,rgba(255,255,255,0.007) 2px,rgba(255,255,255,0.007) 4px); }
 .topbar-left { display: flex; align-items: center; gap: 8px; flex-shrink: 0; }
 .topbar-right { display: flex; align-items: center; gap: 2px; flex-shrink: 0; }
 .logo { display: flex; align-items: center; gap: 8px; cursor: pointer; }
@@ -794,7 +794,7 @@ img.assist-ref-avatar { display: inline-block; }
 .chat-header-left { display: flex; align-items: center; gap: 10px; }
 .chat-header-right { display: flex; align-items: center; gap: 2px; }
 .hdr-sep { width: 1px; height: 18px; background: var(--border2); margin: 0 5px; flex-shrink: 0; }
-.hdr-menu { position: absolute; top: 100%; right: 0; margin-top: 6px; width: 220px; background: var(--surface); border: 1px solid var(--border3); box-shadow: 0 8px 32px rgba(0,0,0,0.6); z-index: 200; padding: 4px; }
+.hdr-menu { position: absolute; top: 100%; right: 0; margin-top: 6px; width: 220px; max-height: min(70vh, 520px); overflow-y: auto; background: var(--surface); border: 1px solid var(--border3); box-shadow: 0 8px 32px rgba(0,0,0,0.6); z-index: 200; padding: 4px; }
 .hdr-menu-item { display: flex; align-items: center; gap: 10px; padding: 8px 10px; font-size: 12px; color: var(--text); cursor: pointer; }
 .hdr-menu-item:hover { background: var(--surface2); }
 .hdr-menu-icon { width: 18px; height: 18px; display: flex; align-items: center; justify-content: center; color: var(--text2); flex-shrink: 0; }
@@ -1856,7 +1856,20 @@ body.ui-modern * { scrollbar-width: thin; scrollbar-color: color-mix(in oklab, v
 /* ── Phone chat screen ──────────────────────────────────────────
    The messages get the space. Model, persona, reply controls, formatting and
    the assist buttons sit behind one button beside the composer. */
-.composer-tools-btn { display: none; }
+.composer-tools-btn { display: flex; align-items: center; justify-content: center; width: 40px; height: 44px; flex-shrink: 0; background: var(--surface2); border: 1px solid var(--border2); border-radius: 12px; color: var(--text2); font-family: var(--font); font-size: 20px; line-height: 1; cursor: pointer; }
+.composer-tools-btn[aria-expanded="true"] { background: var(--accent3); color: var(--accent); }
+.composer-attach { width: 40px; height: 44px; flex-shrink: 0; }
+.input-area:not(.tools-open) > .input-statusbar,
+.input-area:not(.tools-open) > .fmt-bar,
+.input-area:not(.tools-open) .input-main > div.assist-col { display: none !important; }
+.input-area.tools-open > .input-statusbar,
+.input-area.tools-open > .fmt-bar { display: flex; }
+.topbar-menu-wrap { position: relative; z-index: 50; }
+.topbar-menu-backdrop { position: fixed; inset: 0; z-index: 190; }
+.topbar-menu { position: absolute; top: calc(100% + 6px); right: 0; z-index: 210; min-width: 200px; }
+.topbar-menu .hdr-menu-item { width: 100%; text-align: left; background: transparent; border: none; color: inherit; font: inherit; cursor: pointer; }
+.statusbar-help { background: transparent; border: none; color: var(--text3); font: inherit; cursor: pointer; }
+.m-more-group { margin-bottom: 8px; }
 @media (max-width: 720px), (max-height: 520px) and (pointer: coarse) {
   /* body.ui-modern sets its own rows, so both selectors are needed. */
   .app, body.ui-modern .app { grid-template-rows: 52px 1fr; }
@@ -2329,16 +2342,22 @@ html:not([data-theme="win98"]) .filter-btn:active {
 .m-tab svg { transition: transform 0.18s var(--motion-ease, ease); }
 .m-tab.active svg { transform: translateY(-1px) scale(1.08); }
 .m-tabbar { animation: tabbar-in 0.2s var(--motion-ease, ease); }
-.m-enter-tab .m-page { animation: m-fade-up 0.22s var(--motion-ease, ease); }
+.m-enter-tab .m-page { animation: m-tab-in 0.26s var(--motion-ease, ease); }
 .m-enter-fwd .m-chat-page,
 .m-enter-fwd .m-buddy-chat { animation: view-fade 0.2s ease; }
 .m-enter-back .m-page { animation: m-slide-back 0.22s var(--motion-ease, ease); }
 .m-sheet-overlay { animation: polish-fade 0.16s ease; }
 .m-sheet { animation: m-sheet-in 0.24s var(--motion-ease, ease); }
-.m-ui .modal-overlay { animation: polish-fade 0.16s ease; }
-.m-ui .modal, .m-ui .modal-lg { animation: m-modal-in 0.24s var(--motion-ease, ease); }
-.m-ui .cmd-overlay { animation: polish-fade 0.16s ease; }
-.m-ui .cmd-palette { animation: m-modal-in 0.22s var(--motion-ease, ease); }
+.m-sheet-overlay.closing, .cmd-overlay.closing, body.modal-closing .modal-overlay {
+  animation: polish-fade-out 0.16s ease forwards; pointer-events: none;
+}
+.m-sheet.closing { animation: m-sheet-out 0.18s ease forwards; }
+.cmd-overlay.closing .cmd-palette { animation: palette-out 0.16s ease forwards; }
+body.modal-closing .modal, body.m-ui.modal-closing .modal { animation: modal-out 0.16s ease forwards; }
+body.m-ui .modal-overlay { animation: polish-fade 0.16s ease; }
+body.m-ui .modal, body.m-ui .modal-lg { animation: m-modal-in 0.24s var(--motion-ease, ease); }
+body.m-ui .cmd-overlay { animation: polish-fade 0.16s ease; }
+body.m-ui .cmd-palette { animation: m-modal-in 0.22s var(--motion-ease, ease); }
 .m-ui .hdr-menu { animation: m-sheet-in 0.22s var(--motion-ease, ease); }
 .m-ui .assist-side { animation: m-sheet-in 0.22s var(--motion-ease, ease); }
 .m-ui .input-area.tools-open > .input-statusbar,
@@ -2361,6 +2380,11 @@ html:not([data-theme="win98"]) .filter-btn:active {
 @keyframes m-sheet-in { from { transform: translateY(22%); opacity: 0.7; } to { transform: none; opacity: 1; } }
 @keyframes m-modal-in { from { opacity: 0; transform: translateY(16px); } to { opacity: 1; transform: none; } }
 @keyframes tabbar-in { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: none; } }
+@keyframes m-tab-in { from { opacity: 0; transform: translateY(16px); } to { opacity: 1; transform: none; } }
+@keyframes polish-fade-out { from { opacity: 1; } to { opacity: 0; } }
+@keyframes m-sheet-out { from { transform: none; opacity: 1; } to { transform: translateY(18%); opacity: 0.4; } }
+@keyframes palette-out { from { opacity: 1; transform: none; } to { opacity: 0; transform: translateY(-6px) scale(0.98); } }
+@keyframes modal-out { from { opacity: 1; transform: none; } to { opacity: 0; transform: translateY(10px); } }
 </style>
 </head>
 <body>

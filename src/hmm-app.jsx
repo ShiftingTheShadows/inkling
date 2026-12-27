@@ -45,10 +45,48 @@ function App() {
   const [toasts, setToasts]             = useState([]);
   const [modal, setModal]               = useState(null);
   const [page, setPage]                 = useState(null); // null = chat/welcome, 'folders' = Character Folders
-  const [cmdOpen, setCmdOpen]           = useState(false);
+  const [cmdOpen, setCmdOpenState]      = useState(false);
+  const [cmdClosing, setCmdClosing]     = useState(false);
+  const cmdOpenRef = useRef(false);
+  const cmdTimer = useRef(null);
+  const modalTimer = useRef(null);
+  cmdOpenRef.current = cmdOpen;
+  const motionOff = () => document.body.classList.contains('reduce-motion')
+    || window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+  const setCmdOpen = useCallback(v => {
+    const next = typeof v === 'function' ? v(cmdOpenRef.current) : v;
+    if (next) {
+      clearTimeout(cmdTimer.current);
+      setCmdClosing(false);
+      setCmdOpenState(true);
+      return;
+    }
+    if (!cmdOpenRef.current) return;
+    if (motionOff()) {
+      setCmdOpenState(false);
+      setCmdClosing(false);
+      return;
+    }
+    setCmdClosing(true);
+    clearTimeout(cmdTimer.current);
+    cmdTimer.current = setTimeout(() => {
+      setCmdOpenState(false);
+      setCmdClosing(false);
+    }, 160);
+  }, []);
   // B12: a palette hit for one message selects its chat and asks ChatView to
   // scroll to and flash that message.
   const [jumpTo, setJumpTo]             = useState(null);
+  const [libMenuOpen, setLibMenuOpen]   = useState(false);
+  useEffect(() => {
+    if (!libMenuOpen) return;
+    const onDown = e => {
+      if (e.target.closest?.('.topbar-menu') || e.target.closest?.('[title="Library"]')) return;
+      setLibMenuOpen(false);
+    };
+    document.addEventListener('pointerdown', onDown);
+    return () => document.removeEventListener('pointerdown', onDown);
+  }, [libMenuOpen]);
   const [sidebarWidth, setSidebarWidth] = useState(260);
   const [isMobile, setIsMobile] = useState(() => window.matchMedia(PHONE_MQ).matches);
   const [collapsed, setCollapsed]       = useState(() => window.matchMedia(PHONE_MQ).matches);
@@ -315,7 +353,22 @@ function App() {
   const chatActions = useRef([]);
 
   const openModal  = useCallback((type, data = null) => setModal({ type, data }), []);
-  const closeModal = useCallback(() => setModal(null), []);
+  const modalRef = useRef(null);
+  modalRef.current = modal;
+  const closeModal = useCallback(() => {
+    if (!modalRef.current) return;
+    if (motionOff()) {
+      document.body.classList.remove('modal-closing');
+      setModal(null);
+      return;
+    }
+    document.body.classList.add('modal-closing');
+    clearTimeout(modalTimer.current);
+    modalTimer.current = setTimeout(() => {
+      setModal(null);
+      document.body.classList.remove('modal-closing');
+    }, 160);
+  }, []);
 
   const saveSettings = useCallback(s => {
     S.saveSettings(s);
@@ -365,6 +418,7 @@ function App() {
         openModal('shortcuts');
       }
       if (e.key === 'Escape') {
+        setLibMenuOpen(false);
         setCmdOpen(false);
         // Modals with unsaved-work risk (char/group editor) register a guard
         // that confirms before letting Escape discard changes.
@@ -427,7 +481,7 @@ function App() {
     modal, openModal, closeModal,
     chatActions,
     page, setPage,
-    cmdOpen, setCmdOpen,
+    cmdOpen, setCmdOpen, cmdClosing,
     jumpTo, setJumpTo,
     sidebarWidth,
     selectChar, exportAll,
@@ -507,18 +561,24 @@ function App() {
             <button className="btn-icon" title="Buddy — personal AI chat (separate from characters)" onClick={() => setPage('buddy')} style={{ color: page === 'buddy' ? 'var(--accent)' : undefined }}>
               <svg width="15" height="15" viewBox="0 0 24 24" fill="none"><path d="M21 12C21 16.42 16.97 20 12 20C10.79 20 9.63 19.79 8.57 19.41L3 21L4.47 16.17C3.55 14.97 3 13.56 3 12C3 7.58 7.03 4 12 4C16.97 4 21 7.58 21 12Z" stroke="currentColor" strokeWidth="2" strokeLinejoin="round"/><path d="M8 11H8.01M12 11H12.01M16 11H16.01" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round"/></svg>
             </button>
-            <button className="btn-icon" title="Scripts / World Info" onClick={() => openModal('lorebook')}>
-              <svg width="15" height="15" viewBox="0 0 24 24" fill="none"><path d="M4 4V20C4 20.5 4.5 21 5 21H19C19.5 21 20 20.5 20 20V8L14 2H5C4.5 2 4 2.5 4 3V4Z" stroke="currentColor" strokeWidth="2" strokeLinejoin="round"/><path d="M14 2V8H20" stroke="currentColor" strokeWidth="2" strokeLinejoin="round"/><path d="M8 13H16M8 17H13" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round"/></svg>
-            </button>
-            <button className="btn-icon" title="Sync to GitHub Gist (Ctrl+S)" onClick={() => openModal('sync')} style={{ color: localStorage.getItem('hmm_gh_token') ? 'var(--accent2)' : 'var(--text2)' }}>
-              <svg width="15" height="15" viewBox="0 0 24 24" fill="none"><path d="M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2z" stroke="currentColor" strokeWidth="2"/><path d="M12 8v4l3 3" stroke="currentColor" strokeWidth="2" strokeLinecap="round"/><path d="M16.24 7.76A6 6 0 1 0 7.76 16.24" stroke="currentColor" strokeWidth="2" strokeLinecap="round"/><path d="M22 12h-4M18 8l4 4-4 4" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round"/></svg>
-            </button>
-            <button className="btn-icon" title="Export full backup (characters, chats, lorebook, personas)" onClick={exportAll}>
-              <svg width="15" height="15" viewBox="0 0 24 24" fill="none"><path d="M21 15V19C21 20.1 20.1 21 19 21H5C3.9 21 3 20.1 3 19V15" stroke="currentColor" strokeWidth="2" strokeLinecap="round"/><path d="M7 10L12 15L17 10M12 15V3" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"/></svg>
-            </button>
-            <button className="btn-icon" title="Import character" onClick={() => openModal('import')}>
-              <svg width="15" height="15" viewBox="0 0 24 24" fill="none"><path d="M21 15V19C21 20.1 20.1 21 19 21H5C3.9 21 3 20.1 3 19V15" stroke="currentColor" strokeWidth="2" strokeLinecap="round"/><path d="M17 8L12 3L7 8M12 3V15" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"/></svg>
-            </button>
+            <div className="topbar-menu-wrap">
+              <button className="btn-icon" title="Library" aria-expanded={libMenuOpen} onClick={() => setLibMenuOpen(v => !v)}>
+                <svg width="15" height="15" viewBox="0 0 24 24" fill="none"><circle cx="5" cy="12" r="1.8" fill="currentColor"/><circle cx="12" cy="12" r="1.8" fill="currentColor"/><circle cx="19" cy="12" r="1.8" fill="currentColor"/></svg>
+              </button>
+              {libMenuOpen && (
+                <>
+                  <div className="topbar-menu-backdrop" onClick={() => setLibMenuOpen(false)} />
+                  <div className="hdr-menu topbar-menu" onClick={e => e.stopPropagation()}>
+                    <button type="button" className="hdr-menu-item" onClick={() => { setLibMenuOpen(false); openModal('lorebook'); }}>Lorebook / Scripts</button>
+                    <button type="button" className="hdr-menu-item" onClick={() => { setLibMenuOpen(false); openModal('sync'); }}>Sync</button>
+                    <button type="button" className="hdr-menu-item" onClick={() => { setLibMenuOpen(false); openModal('import'); }}>Import</button>
+                    <button type="button" className="hdr-menu-item" onClick={() => { setLibMenuOpen(false); exportAll(); }}>Export backup</button>
+                    <button type="button" className="hdr-menu-item" onClick={() => { setLibMenuOpen(false); openModal('local-models'); }}>Local models</button>
+                    <button type="button" className="hdr-menu-item" onClick={() => { setLibMenuOpen(false); openModal('mcp-setup'); }}>MCP</button>
+                  </div>
+                </>
+              )}
+            </div>
             <button className="btn-icon" title="Settings (Ctrl+,)" onClick={() => openModal('settings')}>
               <svg width="15" height="15" viewBox="0 0 24 24" fill="none"><circle cx="12" cy="12" r="3" stroke="currentColor" strokeWidth="2"/><path d="M12 1V3M12 21V23M4.22 4.22L5.64 5.64M18.36 18.36L19.78 19.78M1 12H3M21 12H23M4.22 19.78L5.64 18.36M18.36 5.64L19.78 4.22" stroke="currentColor" strokeWidth="2" strokeLinecap="round"/></svg>
             </button>
@@ -559,7 +619,7 @@ function App() {
               <span style={{ color: 'var(--accent)' }}>{currentChar.name}</span>
             </>
           )}
-          <span className="statusbar-right">Ctrl+K → palette · ? → shortcuts · Ctrl+F → search · Ctrl+, → settings</span>
+          <button type="button" className="statusbar-right statusbar-help" onClick={() => openModal('shortcuts')}>Shortcuts</button>
         </div>
       </div>
 

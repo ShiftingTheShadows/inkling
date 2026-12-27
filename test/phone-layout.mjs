@@ -163,7 +163,8 @@ for (const [name, width, height, share] of PHONES) {
   const m = await measure(page);
   console.log('desktop', JSON.stringify(m));
   await page.screenshot({ path: `${OUT}/desktop.png` });
-  check('desktop: keeps topbar and status bar, no mobile shell', m.desktop && !m.mobile && m.statusbar !== 'none' && m.toolsButton === 'none');
+  check('desktop: keeps topbar and status bar, no mobile shell', m.desktop && !m.mobile && m.statusbar !== 'none');
+  check('desktop: composer tools stay behind one button', m.toolsButton === 'flex');
   await context.close();
 }
 

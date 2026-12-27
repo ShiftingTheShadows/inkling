@@ -316,7 +316,8 @@ async function main() {
       { field: 'firstMessage', severity: 'low', problem: 'The greeting does not name the room.', fix: '' },
     ] }),
   });
-  await page.evaluate(() => document.querySelector('.chat-header-right button[title="Edit Character"]').click());
+  await page.evaluate(() => document.querySelector('.chat-header-right button[title="More actions"]').click());
+  await page.evaluate(() => [...document.querySelectorAll('.hdr-menu-item')].find(n => /Edit Character/.test(n.textContent || ''))?.click());
   await page.waitForFunction(() => /EDIT CHARACTER/.test(document.body.innerText || ''), null, { timeout: 10000 });
   await clickText(page, 'AI ASSIST');
   await page.waitForSelector('.assist-tab');
@@ -397,7 +398,8 @@ async function main() {
   await waitApp(page);
   await clickText(page, 'Vesper', 'div');
   await page.waitForSelector('.chat-view');
-  await page.evaluate(() => document.querySelector('.chat-header-right button[title="Edit Character"]').click());
+  await page.evaluate(() => document.querySelector('.chat-header-right button[title="More actions"]').click());
+  await page.evaluate(() => [...document.querySelectorAll('.hdr-menu-item')].find(n => /Edit Character/.test(n.textContent || ''))?.click());
   await page.waitForFunction(() => /EDIT CHARACTER/.test(document.body.innerText || ''), null, { timeout: 10000 });
   await clickText(page, 'AI ASSIST');
   await page.waitForSelector('.assist-tab', { timeout: 8000 }).catch(async err => {

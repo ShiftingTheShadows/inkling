@@ -304,9 +304,9 @@ function CommandPalette() {
     if (e.key === 'Escape')    ctx.setCmdOpen(false);
   };
 
-  if (!ctx.cmdOpen) return null;
+  if (!ctx.cmdOpen && !ctx.cmdClosing) return null;
   return (
-    <div className="cmd-overlay" onClick={e => e.target === e.currentTarget && ctx.setCmdOpen(false)}>
+    <div className={`cmd-overlay${ctx.cmdClosing ? ' closing' : ''}`} onClick={e => e.target === e.currentTarget && ctx.setCmdOpen(false)}>
       <div className="cmd-palette">
         <input ref={inputRef} className="cmd-input" placeholder="Search characters, commands, messages, lorebook...  ( > to run a chat action )" value={query} onChange={e => setQuery(e.target.value)} onKeyDown={onKey} />
         <div className="cmd-results">
