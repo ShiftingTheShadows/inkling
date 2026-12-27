@@ -92,7 +92,7 @@ function SearchSources({ search, streaming }) {
   );
 }
 
-function Message({ msg, char, settings, isStreaming, isLatest, grouped, onDelete, onCopy, onRegen, onRegenGuided, onEdit, onInPlace, onBranch, onPin, onChoice, onResizeTextbox, onFix, onAssist, onVary, onUndoSummary, present }) {
+function Message({ msg, char, settings, isStreaming, isLatest, grouped, onDelete, onCopy, onRegen, onRegenGuided, onEdit, onInPlace, onBranch, onPin, onChoice, onResizeTextbox, onFix, onAssist, onVary, onUndoSummary, present, mobile }) {
   const isUser = msg.role === 'user';
   const isNarrator = msg.narrator;
   const author = isNarrator ? 'NARRATOR' : (isUser ? (settings?.activePersona?.name || 'You') : char.name);
@@ -101,7 +101,9 @@ function Message({ msg, char, settings, isStreaming, isLatest, grouped, onDelete
   const [copied, setCopied] = useState(false);
   // G5: one tap on the newest reply offers the ways to retell it.
   const [varyOpen, setVaryOpen] = useState(false);
+  const [sheetOpen, setSheetOpen] = useState(false);
   const editRef = useRef(null);
+  const holdRef = useRef(null);
 
   let textContent = '';
   if (typeof msg.content === 'string') textContent = msg.content;
@@ -174,10 +176,27 @@ function Message({ msg, char, settings, isStreaming, isLatest, grouped, onDelete
   // B13: a horizontal swipe opens the editor on your own message, and steps
   // through variants on a reply that has them.
   const swipeRef = useRef(null);
-  const onTouchStart = e => { swipeRef.current = { x: e.touches[0].clientX, y: e.touches[0].clientY }; };
-  const onTouchEnd = e => {
-    const s = swipeRef.current; swipeRef.current = null;
+  const onTouchStart = e => {
+    swipeRef.current = { x: e.touches[0].clientX, y: e.touches[0].clientY };
+    if (!mobile) return;
+    clearTimeout(holdRef.current);
+    holdRef.current = setTimeout(() => { holdRef.current = 'fired'; setSheetOpen(true); }, 420);
+  };
+  const onTouchMove = e => {
+    if (!mobile || !holdRef.current || holdRef.current === 'fired') return;
+    const s = swipeRef.current;
     if (!s) return;
+    if (Math.abs(e.touches[0].clientX - s.x) > 12 || Math.abs(e.touches[0].clientY - s.y) > 12) {
+      clearTimeout(holdRef.current);
+      holdRef.current = null;
+    }
+  };
+  const onTouchEnd = e => {
+    const held = holdRef.current === 'fired';
+    if (holdRef.current && holdRef.current !== 'fired') clearTimeout(holdRef.current);
+    holdRef.current = null;
+    const s = swipeRef.current; swipeRef.current = null;
+    if (held || !s) return;
     const dx = e.changedTouches[0].clientX - s.x;
     const dy = e.changedTouches[0].clientY - s.y;
     if (Math.abs(dx) < 60 || Math.abs(dy) > 50) return;
@@ -185,8 +204,11 @@ function Message({ msg, char, settings, isStreaming, isLatest, grouped, onDelete
     else if (hasBranches) onBranch?.(msg.id, dx < 0 ? 1 : -1);
   };
 
+  const closeSheet = () => setSheetOpen(false);
+  const sheetAction = fn => { closeSheet(); fn?.(); };
+
   return (
-    <div className={`msg${isUser ? ' user' : ' assistant'}${isNarrator ? ' narrator' : ''}${msg.pinned ? ' pinned' : ''}${grouped ? ' grouped' : ''}`} data-msg-id={msg.id} onTouchStart={onTouchStart} onTouchEnd={onTouchEnd} style={isNarrator ? { borderLeft: '2px solid var(--warning)', paddingLeft: 10 } : msg.pinned ? { borderLeft: '2px solid var(--accent)' } : !isUser ? { '--voice': charFg(char.name) } : {}}>
+    <div className={`msg${isUser ? ' user' : ' assistant'}${isNarrator ? ' narrator' : ''}${msg.pinned ? ' pinned' : ''}${grouped ? ' grouped' : ''}`} data-msg-id={msg.id} onTouchStart={onTouchStart} onTouchMove={onTouchMove} onTouchEnd={onTouchEnd} style={isNarrator ? { borderLeft: '2px solid var(--warning)', paddingLeft: 10 } : msg.pinned ? { borderLeft: '2px solid var(--accent)' } : !isUser ? { '--voice': charFg(char.name) } : {}}>
       {grouped
         ? <div className="msg-gutter">{settings?.showTimestamps !== false ? formatTime(msg.timestamp) : ''}</div>
         : <div className="msg-avatar">
@@ -288,6 +310,9 @@ function Message({ msg, char, settings, isStreaming, isLatest, grouped, onDelete
               <button className="branch-btn" disabled={msg.currentBranch === msg.branches.length - 1} onClick={() => onBranch(msg.id, 1)}>›</button>
             </div>
           )}
+          {mobile && (
+            <button type="button" className="m-msg-more" title="Message actions" onClick={() => setSheetOpen(true)}>⋯</button>
+          )}
           <div className="msg-actions">
             {/* G5: the newest reply can be retold as another branch. */}
             {!isUser && isLatest && onVary && !msg.isSummary && !msg.error && (
@@ -343,6 +368,20 @@ function Message({ msg, char, settings, isStreaming, isLatest, grouped, onDelete
           </div>
         </div>
       </div>
+      {mobile && sheetOpen && window.MobileSheet && (
+        <window.MobileSheet title="Message" onClose={closeSheet}>
+          {!msg.isSummary && <button type="button" className="m-sheet-item" onClick={() => sheetAction(() => onAssist?.(msg.id))}>Assist this message</button>}
+          <button type="button" className="m-sheet-item" onClick={() => sheetAction(() => onPin?.(msg.id))}>{msg.pinned ? 'Unpin from context' : 'Pin to context'}</button>
+          <button type="button" className="m-sheet-item" onClick={() => sheetAction(handleCopy)}>Copy</button>
+          <button type="button" className="m-sheet-item" onClick={() => sheetAction(startEdit)}>{isUser ? 'Edit and resend' : 'Edit in place'}</button>
+          {!isUser && <button type="button" className="m-sheet-item" onClick={() => sheetAction(() => onRegen?.(msg.id))}>Regenerate</button>}
+          {!isUser && <button type="button" className="m-sheet-item" onClick={() => sheetAction(() => onRegenGuided?.(msg.id))}>Regenerate with direction</button>}
+          {!isUser && isLatest && onVary && !msg.isSummary && !msg.error && msgVaryActions().map(a => (
+            <button key={a.id} type="button" className="m-sheet-item" onClick={() => sheetAction(() => onVary(msg.id, a.id))}>{a.label}</button>
+          ))}
+          <button type="button" className="m-sheet-item danger" onClick={() => sheetAction(() => onDelete?.(msg.id))}>Delete</button>
+        </window.MobileSheet>
+      )}
     </div>
   );
 }
@@ -517,7 +556,7 @@ function WelcomeScreen({ chars, onNewChar, onImport, onSelectChar }) {
   );
 }
 
-function ChatView() {
+function ChatView({ onMobileBack } = {}) {
   const ctx = useContext(AppCtx);
   const char = ctx.currentChar;
   // A chat can carry its own persona; otherwise the global one applies.
@@ -2010,11 +2049,83 @@ const ASSIST_FAIL_LABELS = {
   );
 
   return (
-    <div className={`chat-view${present ? ' present' : ''}`}>
+    <div className={`chat-view${present ? ' present' : ''}${ctx.isMobile ? ' m-chat' : ''}`}>
       {present && (
         <button className="present-exit" onClick={() => setPresent(false)} title="Exit present mode (Esc)">EXIT · ESC</button>
       )}
       {/* Header */}
+      {ctx.isMobile ? (
+        <div className="m-chat-header">
+          <button type="button" className="m-icon-btn" title="Back to chats" onClick={() => onMobileBack ? onMobileBack() : ctx.setCurrentChar(null)}>‹</button>
+          <div onClick={() => char.avatar && !char.avatar.startsWith('/assets/') && setAvatarLightbox(true)}>
+            <CharAvatar char={char} size={36} />
+          </div>
+          <div className="m-chat-header-text">
+            <div className="chat-name">{char.name}</div>
+            <div className="chat-status">{generating ? 'typing...' : (activePersona?.name ? `as ${activePersona.name}` : 'online')}</div>
+          </div>
+          {iconBtn('Search Messages (Ctrl+F)', showSearch, false, () => setShowSearch(v => !v),
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none"><circle cx="11" cy="11" r="8" stroke="currentColor" strokeWidth="2"/><path d="M21 21L16.65 16.65" stroke="currentColor" strokeWidth="2" strokeLinecap="round"/></svg>
+          )}
+          <div style={{ position: 'relative' }}>
+            {iconBtn('More actions', showHeaderMenu, false, () => setShowHeaderMenu(v => !v),
+              <svg width="18" height="18" viewBox="0 0 24 24" fill="none"><circle cx="5" cy="12" r="1.8" fill="currentColor"/><circle cx="12" cy="12" r="1.8" fill="currentColor"/><circle cx="19" cy="12" r="1.8" fill="currentColor"/></svg>
+            )}
+            {showHeaderMenu && (
+              <>
+                <div style={{ position: 'fixed', inset: 0, zIndex: 190 }} onClick={() => setShowHeaderMenu(false)} />
+                <div className="hdr-menu" onClick={e => e.stopPropagation()}>
+                  {headerMenuItem(char.isGroup ? 'Edit Group' : 'Edit Character',
+                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none"><path d="M11 4H4C2.9 4 2 4.9 2 6V20C2 21.1 2.9 22 4 22H18C19.1 22 20 21.1 20 20V13" stroke="currentColor" strokeWidth="2" strokeLinecap="round"/><path d="M18.5 2.5C19.3 1.7 20.7 1.7 21.5 2.5C22.3 3.3 22.3 4.7 21.5 5.5L12 15L8 16L9 12L18.5 2.5Z" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"/></svg>,
+                    () => ctx.openModal(char.isGroup ? 'group-editor' : 'char-editor', char.id))}
+                  {headerMenuItem(char.favorite ? 'Unfavorite' : 'Favorite',
+                    <svg width="14" height="14" viewBox="0 0 24 24" fill={char.favorite ? 'currentColor' : 'none'}><path d="M12 2L15.09 8.26L22 9.27L17 14.14L18.18 21.02L12 17.77L5.82 21.02L7 14.14L2 9.27L8.91 8.26L12 2Z" stroke="currentColor" strokeWidth="2" strokeLinejoin="round"/></svg>,
+                    toggleFav)}
+                  {headerMenuItem('AI Assist',
+                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none"><path d="M12 3L13.4 8.6L19 10L13.4 11.4L12 17L10.6 11.4L5 10L10.6 8.6L12 3Z" stroke="currentColor" strokeWidth="1.7" strokeLinejoin="round"/></svg>,
+                    () => setAssistOpen(v => !v))}
+                  {headerMenuItem('Chat History',
+                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none"><path d="M12 8V12L15 15" stroke="currentColor" strokeWidth="2" strokeLinecap="round"/><path d="M3.05 11A9 9 0 1 0 4 7.4M3 4V8H7" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"/></svg>,
+                    () => ctx.openModal('history'))}
+                  {headerMenuItem('New Chat',
+                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none"><path d="M12 5V19M5 12H19" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round"/></svg>,
+                    newChat)}
+                  {headerMenuItem('Present Mode',
+                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none"><rect x="2" y="4" width="20" height="16" stroke="currentColor" strokeWidth="2"/><path d="M10 9L15 12L10 15V9Z" fill="currentColor"/></svg>,
+                    () => setPresent(true))}
+                  {headerMenuItem('Context Inspector',
+                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none"><path d="M12 3C7 3 3 5 3 7.5V16.5C3 19 7 21 12 21C17 21 21 19 21 16.5V7.5C21 5 17 3 12 3Z" stroke="currentColor" strokeWidth="2"/></svg>,
+                    openContextInspector)}
+                  {headerMenuItem(`Facts & Continuity${facts.length ? ` (${facts.length})` : ''}`,
+                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none"><path d="M5 4H16L19 7V20H5V4Z" stroke="currentColor" strokeWidth="2" strokeLinejoin="round"/></svg>,
+                    () => setFactsOpen(true))}
+                  {headerMenuItem('Chapters & Story So Far',
+                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none"><path d="M4 4H9C10.7 4 12 5.3 12 7V20C12 18.3 10.7 17 9 17H4V4Z" stroke="currentColor" strokeWidth="2" strokeLinejoin="round"/></svg>,
+                    () => setChaptersOpen(true))}
+                  {headerMenuItem('Scene Map',
+                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none"><path d="M4 6H20M4 12H14M4 18H20" stroke="currentColor" strokeWidth="2" strokeLinecap="round"/></svg>,
+                    () => setSceneMapOpen(true))}
+                  {headerMenuItem('Export Chat · Markdown',
+                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none"><path d="M21 15V19C21 20.1 20.1 21 19 21H5C3.9 21 3 20.1 3 19V15" stroke="currentColor" strokeWidth="2"/></svg>,
+                    () => exportChat('md'))}
+                  <div className="hdr-menu-sep" />
+                  {headerMenuItem('Delete Character',
+                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none"><path d="M3 6H21M8 6V4C8 2.9 8.9 2 10 2H14C15.1 2 16 2.9 16 4V6M19 6V20C19 21.1 18.1 22 17 22H7C5.9 22 5 21.1 5 20V6H19Z" stroke="currentColor" strokeWidth="2" strokeLinecap="round"/></svg>,
+                    () => {
+                      if (!window.confirm(`Delete "${char.name}"? It goes to Trash for 30 days.`)) return;
+                      S.snapshotNow(`before deleting ${char.name}`);
+                      S.addTrash({ type: 'character', charId: char.id, character: char, chat: S.chat(char.id), history: S.history(char.id) });
+                      ctx.setChars(prev => { const n = prev.filter(c => c.id !== char.id); S.saveChars(n); return n; });
+                      S.deleteCharData(char.id);
+                      ctx.setCurrentChar(null);
+                      ctx.addToast('Character deleted', 'info');
+                    }, true)}
+                </div>
+              </>
+            )}
+          </div>
+        </div>
+      ) : (
       <div className="chat-header">
         <div className="chat-header-left">
           <div onClick={() => char.avatar && !char.avatar.startsWith('/assets/') && setAvatarLightbox(true)} style={{ cursor: char.avatar && !char.avatar.startsWith('/assets/') ? 'pointer' : 'default' }} title={char.avatar && !char.avatar.startsWith('/assets/') ? 'View avatar' : ''}>
@@ -2129,6 +2240,7 @@ const ASSIST_FAIL_LABELS = {
           </div>
         </div>
       </div>
+      )}
 
       {/* G7: the bar is the shortest path to what is filling it. */}
       <div className="context-bar" role="button" tabIndex={0} title={`Context ${Math.round(tokenPct)}% full — open the context inspector`}
@@ -2216,6 +2328,7 @@ const ASSIST_FAIL_LABELS = {
               onVary={varyMessage}
               onUndoSummary={undoSummary}
               present={present}
+              mobile={!!ctx.isMobile}
             />}
             </React.Fragment>
             );

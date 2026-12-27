@@ -58,8 +58,10 @@ const BUDDY_FIELD_VALUES = { remember: 'Remember', forget: 'Forget' };
 // How many times one message may go back for more cards before answering.
 const BUDDY_READ_ROUNDS = 3;
 
-function BuddyView() {
+function BuddyView({ mobile, onMobilePane } = {}) {
   const ctx = useContext(AppCtx);
+  const isMobile = !!(mobile || ctx.isMobile);
+  const [pane, setPane] = useState('list');
   const [profile, setProfile] = useState(() => S.buddy());
   const [chats, setChats] = useState(() => S.buddyChats());
   const [activeId, setActiveId] = useState(() => {
@@ -175,6 +177,7 @@ function BuddyView() {
     S.setBuddyActiveChat(chat.id);
     setPanel(null);
     setInput('');
+    if (isMobile) setPane('chat');
     setTimeout(() => inputRef.current?.focus(), 30);
   };
 
@@ -185,6 +188,7 @@ function BuddyView() {
     setEditing(null);
     setEditProp(null);
     setMention(null);
+    if (isMobile) setPane('chat');
   };
 
   const deleteChat = id => {
@@ -567,8 +571,10 @@ function BuddyView() {
 
   const editingThis = (m, i) => editing && editing.index === i;
 
+  useEffect(() => { onMobilePane?.(isMobile && pane === 'chat'); }, [isMobile, pane, onMobilePane]);
+
   return (
-    <div className="buddy-page">
+    <div className={`buddy-page${isMobile ? (pane === 'chat' ? ' m-buddy-chat' : ' m-buddy-list') : ''}`}>
       <aside className="buddy-list">
         <div className="buddy-list-head">
           <span className="buddy-brand">◎ {buddyName.toUpperCase()}</span>
@@ -599,6 +605,9 @@ function BuddyView() {
 
       <section className="buddy-main">
         <header className="buddy-header">
+          {isMobile && (
+            <button type="button" className="m-icon-btn buddy-back" title="Back to Buddy chats" onClick={() => setPane('list')}>‹</button>
+          )}
           <div className="buddy-header-title">
             <span className="buddy-header-name">{buddyName}</span>
             <span className="buddy-header-sub">{active?.title || 'Personal assistant — separate from your characters'}</span>
