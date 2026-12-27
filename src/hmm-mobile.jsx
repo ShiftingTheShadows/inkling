@@ -262,6 +262,7 @@ function MobileApp({ exportAll, modelShort, provider }) {
   const ctx = useContext(AppCtx);
   const [tab, setTab] = useState('chats');
   const [buddyChat, setBuddyChat] = useState(false);
+  const [enter, setEnter] = useState('tab');
 
   useEffect(() => {
     document.body.classList.add('m-ui');
@@ -274,6 +275,7 @@ function MobileApp({ exportAll, modelShort, provider }) {
   }, [ctx.page]);
 
   const openChat = async id => {
+    setEnter('fwd');
     await ctx.selectChar(id);
     setTab('chats');
     ctx.setPage(null);
@@ -283,6 +285,7 @@ function MobileApp({ exportAll, modelShort, provider }) {
   const hideTabs = inChat || (tab === 'buddy' && buddyChat);
 
   const switchTab = id => {
+    setEnter('tab');
     setTab(id);
     setBuddyChat(false);
     if (id === 'folders') ctx.setPage('folders');
@@ -292,16 +295,16 @@ function MobileApp({ exportAll, modelShort, provider }) {
   };
 
   return (
-    <div className={`m-app${hideTabs ? ' m-app-stack' : ''}`}>
+    <div className={`m-app${hideTabs ? ' m-app-stack' : ''} m-enter-${enter}`}>
       <div className="m-stage">
         {inChat ? (
-          <MobileChatScreen onBack={() => ctx.setCurrentChar(null)} />
+          <MobileChatScreen onBack={() => { setEnter('back'); ctx.setCurrentChar(null); }} />
         ) : tab === 'folders' ? (
           <div className="m-page m-folders-page">
             <FoldersPage embedded onClose={() => switchTab('chats')} />
           </div>
         ) : tab === 'buddy' ? (
-          <BuddyView mobile onMobilePane={setBuddyChat} />
+          <BuddyView mobile onMobilePane={open => { setEnter(open ? 'fwd' : 'back'); setBuddyChat(open); }} />
         ) : tab === 'more' ? (
           <MobileMore exportAll={exportAll} modelShort={modelShort} provider={provider} />
         ) : (

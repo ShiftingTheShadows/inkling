@@ -574,7 +574,7 @@ function BuddyView({ mobile, onMobilePane } = {}) {
   useEffect(() => { onMobilePane?.(isMobile && pane === 'chat'); }, [isMobile, pane, onMobilePane]);
 
   return (
-    <div className={`buddy-page${isMobile ? (pane === 'chat' ? ' m-buddy-chat' : ' m-buddy-list') : ''}`}>
+    <div className={`buddy-page${isMobile ? ` m-page${pane === 'chat' ? ' m-buddy-chat' : ' m-buddy-list'}` : ''}`}>
       <aside className="buddy-list">
         <div className="buddy-list-head">
           <span className="buddy-brand">◎ {buddyName.toUpperCase()}</span>

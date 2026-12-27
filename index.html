@@ -2260,6 +2260,107 @@ body.ui-modern .buddy-item, body.ui-modern .buddy-msg .msg-content, body.ui-mode
   .m-ui .input-area.tools-open > .input-statusbar,
   .m-ui .input-area.tools-open .assist-col { display: none !important; }
 }
+
+/* ════════════════════════════════════════════════
+   MOTION — desktop and the phone shell.
+   Short entrances and press feedback. reduce-motion already
+   collapses every animation and transition above.
+   Win98 keeps its instant bevel chrome.
+   ════════════════════════════════════════════════ */
+html:not([data-theme="win98"]) {
+  --motion-fast: 0.14s;
+  --motion: 0.22s;
+  --motion-ease: cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+
+/* Desktop: views, palette, sidebar, hover lift */
+html:not([data-theme="win98"]) .chat-area > .welcome,
+html:not([data-theme="win98"]) .chat-area > .fld-page,
+html:not([data-theme="win98"]) .chat-area > .buddy-page {
+  animation: view-in var(--motion) var(--motion-ease);
+}
+html:not([data-theme="win98"]) .chat-area > .chat-view {
+  animation: view-fade var(--motion) ease;
+}
+html:not([data-theme="win98"]) .sidebar {
+  animation: sidebar-in 0.18s var(--motion-ease);
+}
+html:not([data-theme="win98"]) .cmd-overlay { animation: polish-fade 0.16s ease; }
+html:not([data-theme="win98"]) .cmd-palette {
+  animation: palette-in 0.2s var(--motion-ease);
+}
+html:not([data-theme="win98"]) .welcome-inner,
+html:not([data-theme="win98"]) .welcome-tile,
+html:not([data-theme="win98"]) .welcome-recent-row {
+  animation: view-in 0.28s var(--motion-ease) both;
+}
+html:not([data-theme="win98"]) .welcome-tile:nth-child(2),
+html:not([data-theme="win98"]) .welcome-recent-row:nth-child(2) { animation-delay: 0.03s; }
+html:not([data-theme="win98"]) .welcome-tile:nth-child(3),
+html:not([data-theme="win98"]) .welcome-recent-row:nth-child(3) { animation-delay: 0.06s; }
+html:not([data-theme="win98"]) .welcome-tile:nth-child(4),
+html:not([data-theme="win98"]) .welcome-recent-row:nth-child(4) { animation-delay: 0.09s; }
+html:not([data-theme="win98"]) .welcome-tile:nth-child(n+5),
+html:not([data-theme="win98"]) .welcome-recent-row:nth-child(n+5) { animation-delay: 0.12s; }
+html:not([data-theme="win98"]) .fld-tile,
+html:not([data-theme="win98"]) .welcome-tile,
+html:not([data-theme="win98"]) .welcome-recent-row,
+html:not([data-theme="win98"]) .char-card {
+  transition: transform var(--motion-fast) ease, background var(--motion-fast) ease, border-color var(--motion-fast) ease, box-shadow var(--motion-fast) ease;
+}
+html:not([data-theme="win98"]) .fld-tile:hover,
+html:not([data-theme="win98"]) .welcome-tile:hover,
+html:not([data-theme="win98"]) .welcome-recent-row:hover {
+  transform: translateY(-1px);
+}
+html:not([data-theme="win98"]) .btn-icon:active,
+html:not([data-theme="win98"]) .btn-send:active,
+html:not([data-theme="win98"]) .filter-btn:active {
+  transform: scale(0.96);
+}
+
+/* Phone shell: tabs, stacks, sheets, pages */
+.m-icon-btn, .m-tab, .m-chip, .m-char-main, .m-more-row, .m-sheet-item, .m-recent, .m-fav {
+  transition: transform var(--motion-fast, 0.14s) ease, background var(--motion-fast, 0.14s) ease, color var(--motion-fast, 0.14s) ease, border-color var(--motion-fast, 0.14s) ease;
+}
+.m-icon-btn:active, .m-tab:active, .m-chip:active, .m-more-row:active, .m-recent:active, .m-fav:active {
+  transform: scale(0.96);
+}
+.m-tab svg { transition: transform 0.18s var(--motion-ease, ease); }
+.m-tab.active svg { transform: translateY(-1px) scale(1.08); }
+.m-tabbar { animation: tabbar-in 0.2s var(--motion-ease, ease); }
+.m-enter-tab .m-page { animation: m-fade-up 0.22s var(--motion-ease, ease); }
+.m-enter-fwd .m-chat-page,
+.m-enter-fwd .m-buddy-chat { animation: view-fade 0.2s ease; }
+.m-enter-back .m-page { animation: m-slide-back 0.22s var(--motion-ease, ease); }
+.m-sheet-overlay { animation: polish-fade 0.16s ease; }
+.m-sheet { animation: m-sheet-in 0.24s var(--motion-ease, ease); }
+.m-ui .modal-overlay { animation: polish-fade 0.16s ease; }
+.m-ui .modal, .m-ui .modal-lg { animation: m-modal-in 0.24s var(--motion-ease, ease); }
+.m-ui .cmd-overlay { animation: polish-fade 0.16s ease; }
+.m-ui .cmd-palette { animation: m-modal-in 0.22s var(--motion-ease, ease); }
+.m-ui .hdr-menu { animation: m-sheet-in 0.22s var(--motion-ease, ease); }
+.m-ui .assist-side { animation: m-sheet-in 0.22s var(--motion-ease, ease); }
+.m-ui .input-area.tools-open > .input-statusbar,
+.m-ui .input-area.tools-open > .fmt-bar,
+.m-ui .input-area.tools-open .assist-col { animation: m-fade-up 0.18s ease; }
+.m-char-row, .m-more-row, .m-recent {
+  animation: m-fade-up 0.24s var(--motion-ease, ease) both;
+}
+.m-char-row:nth-child(2), .m-more-row:nth-child(2) { animation-delay: 0.03s; }
+.m-char-row:nth-child(3), .m-more-row:nth-child(3) { animation-delay: 0.05s; }
+.m-char-row:nth-child(4), .m-more-row:nth-child(4) { animation-delay: 0.07s; }
+.m-char-row:nth-child(n+5), .m-more-row:nth-child(n+5) { animation-delay: 0.09s; }
+
+@keyframes view-in { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: none; } }
+@keyframes view-fade { from { opacity: 0; } to { opacity: 1; } }
+@keyframes sidebar-in { from { opacity: 0; transform: translateX(-10px); } to { opacity: 1; transform: none; } }
+@keyframes palette-in { from { opacity: 0; transform: translateY(-8px) scale(0.98); } to { opacity: 1; transform: none; } }
+@keyframes m-fade-up { from { opacity: 0; transform: translateY(10px); } to { opacity: 1; transform: none; } }
+@keyframes m-slide-back { from { opacity: 0.4; transform: translateX(-14px); } to { opacity: 1; transform: none; } }
+@keyframes m-sheet-in { from { transform: translateY(22%); opacity: 0.7; } to { transform: none; opacity: 1; } }
+@keyframes m-modal-in { from { opacity: 0; transform: translateY(16px); } to { opacity: 1; transform: none; } }
+@keyframes tabbar-in { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: none; } }
 </style>
 </head>
 <body>
